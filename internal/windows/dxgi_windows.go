@@ -3,6 +3,7 @@
 package windows
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"syscall"
@@ -80,7 +81,7 @@ func (g *gpuReader) duplicate(m monitor) (*object, error) {
 	}
 }
 
-func (g *gpuReader) read(m monitor) ([]byte, error) {
+func (g *gpuReader) read(ctx context.Context, m monitor) ([]byte, error) {
 	defer perMonitor()()
 	if err := g.init(); err != nil {
 		return nil, err
@@ -90,6 +91,9 @@ func (g *gpuReader) read(m monitor) ([]byte, error) {
 		return nil, fmt.Errorf("duplicate: %w", err)
 	}
 	defer dup.release()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// A pointer-only notification has no desktop pixels yet. Wait for
 	// a real LastPresentTime before attempting the staging copy.
 	var info [8]uint64
@@ -112,6 +116,9 @@ func (g *gpuReader) read(m monitor) ([]byte, error) {
 	}
 	defer dup.call(14)
 	defer resource.release()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	texture, err := resource.query("6f15aaf2-d208-4e89-9ab4-489535d34f9c")
 	if err != nil {
 		return nil, err
@@ -139,6 +146,9 @@ func (g *gpuReader) read(m monitor) ([]byte, error) {
 		return nil, err
 	}
 	defer syscall.SyscallN(im.vt[15], uintptr(unsafe.Pointer(im)), uintptr(unsafe.Pointer(stage)), 0)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if desc.format == 10 && mapped.stride >= desc.width*8 {
 		return g.copyHDR(mapped.data, int(mapped.stride), int(desc.width), int(desc.height))
 	}

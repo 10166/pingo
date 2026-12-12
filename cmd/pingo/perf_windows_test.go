@@ -145,4 +145,32 @@ func TestWindowsPerf(t *testing.T) {
 			c.handleOverlayCancel()
 		})
 	}
+	// Cancel before the first worker can re-enter the UI thread. A stale
+	// result must neither revive the overlay nor replace the next backdrop.
+	for round := range 5 {
+		var cancelled, restarted chan struct{}
+		mygo.RunOnMain(func() {
+			c.BeginCapture(intentStandard)
+			cancelled = c.captureReady
+			c.handleOverlayCancel()
+			c.BeginCapture(intentScroll)
+			restarted = c.captureReady
+		})
+		for _, done := range []chan struct{}{cancelled, restarted} {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("timeout on rapid restart")
+			}
+		}
+		mygo.RunOnMain(func() {
+			st := c.overlayCtrl.State()
+			if !c.overlayCtrl.IsActive() || st.Intent != ui.IntentScroll || st.Captured == nil || st.Captured != c.activeFrame {
+				t.Error("stale frame after rapid restart")
+			}
+			c.handleOverlayCancel()
+		})
+		time.Sleep(3 * time.Second)
+		t.Logf("idle after restart %d: %.1f MiB", round+1, workingMiB(t))
+	}
 }

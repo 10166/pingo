@@ -6,7 +6,6 @@ import (
 	"context"
 	"fmt"
 	"image"
-
 	"sync"
 	"time"
 	"unsafe"
@@ -25,7 +24,7 @@ func (d *desktop) CaptureRect(ctx context.Context, id core.DisplayID, r core.Log
 	return d.capture(ctx, id, &r, false)
 }
 
-// CaptureOverlay folds the channel swap into the only copy out of GDI.
+// CaptureOverlay returns UI-ready RGBA from DXGI or the GDI fallback.
 // The standard capture API continues to supply top-down BGRA.
 func (d *desktop) CaptureOverlay(ctx context.Context, id core.DisplayID) (*core.CapturedFrame, *core.CaptureTiming, error) {
 	start := time.Now()
@@ -57,13 +56,18 @@ func (d *desktop) capture(ctx context.Context, id core.DisplayID, region *core.L
 		var pix []byte
 		// Only the active full-screen frame uses desktop duplication. Rotated,
 		// remote, unavailable or secondary-adapter outputs fall back to GDI.
-		if rgba && region == nil && d.gpuMu.TryLock() {
-			if !d.closed {
-				pix, _ = d.gpu.read(m)
+		if rgba && region == nil {
+			// Serialize rapid retries so a cancelled frame cannot force a slower GDI capture.
+			d.gpuMu.Lock()
+			if !d.closed && ctx.Err() == nil {
+				pix, _ = d.gpu.read(ctx, m)
 			}
 			d.gpuMu.Unlock()
 		}
 		var err error
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if pix == nil {
 			pix, err = readPixels(r, rgba)
 		}

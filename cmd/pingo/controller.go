@@ -71,6 +71,7 @@ type AppController struct {
 	activeBatch         *capture.CaptureBatch
 	captureReady        chan struct{}
 	frameReady          chan struct{}
+	cancelFrame         context.CancelFunc
 	reclaim             *time.Timer
 	cachedWindows       []core.WindowInfo
 	lastSample          *capture.MagnifierSample
@@ -228,14 +229,14 @@ func NewAppController(
 	return ctrl
 }
 
-// Start initializes ScreenCaptureKit warmup, pre-warms the 1x1 overlay shell,
+// Start initializes capture warmup, pre-warms the 1x1 overlay shell,
 // builds the menu bar tray, and registers global shortcuts.
 func (c *AppController) Start() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		if err := c.platform.Capturer.Warmup(ctx); err != nil {
-			log.Printf("pingo: ScreenCaptureKit warmup note: %v", err)
+			log.Printf("pingo: capture warmup note: %v", err)
 		}
 	}()
 	go func() {
@@ -357,6 +358,7 @@ func (c *AppController) Shutdown() {
 	if c.reclaim != nil {
 		c.reclaim.Stop()
 	}
+	c.stopFrameLocked()
 	uc := c.updateCancel
 	c.updateCancel = nil
 	c.mu.Unlock()
@@ -582,7 +584,10 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 
 	readyCh := make(chan struct{})
 	frameReady := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	c.mu.Lock()
+	c.stopFrameLocked()
+	c.cancelFrame = cancel
 	c.intent = intent
 	c.reannotatePin = nil
 	c.lastSample = nil
@@ -605,7 +610,6 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 		activeDisp = c.primaryLogicalDisplay()
 	}
 	cursorLocal := capture.LogicalPointToDisplayLocal(activeDisp, cursor)
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	var session *capture.CaptureSession
 	var err error
 	parallel := false
@@ -962,6 +966,16 @@ func (c *AppController) handleOverlayCancel() {
 	c.dismissToIdle()
 }
 
+func (c *AppController) stopFrameLocked() {
+	if c.cancelFrame != nil {
+		c.cancelFrame()
+		c.cancelFrame = nil
+	}
+	c.captureReady = nil
+	c.frameReady = nil
+	c.pendingRepeat = nil
+}
+
 func (c *AppController) scheduleReclaimLocked() {
 	if runtime.GOOS != "windows" || !mygo.App.IsReady() {
 		return
@@ -996,8 +1010,7 @@ func (c *AppController) dismissToIdle() {
 		c.activeBatch = nil
 	}
 	c.activeFrame = nil
-	c.captureReady = nil
-	c.frameReady = nil
+	c.stopFrameLocked()
 	c.scheduleReclaimLocked()
 	c.cachedWindows = nil
 	c.lastSample = nil
@@ -1018,8 +1031,7 @@ func (c *AppController) dismissToPin() {
 		c.activeBatch = nil
 	}
 	c.activeFrame = nil
-	c.captureReady = nil
-	c.frameReady = nil
+	c.stopFrameLocked()
 	c.scheduleReclaimLocked()
 	c.cachedWindows = nil
 	c.lastSample = nil

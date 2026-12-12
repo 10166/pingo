@@ -22,7 +22,7 @@ func TestLiveDXGI(t *testing.T) {
 	defer g.close()
 	for i := 0; i < 8; i++ {
 		start := time.Now()
-		pix, err := g.read(d.snapshot()[0])
+		pix, err := g.read(context.Background(), d.snapshot()[0])
 		t.Log(i, len(pix), time.Since(start), err, g.white)
 		if err != nil {
 			t.Skipf("desktop duplication unavailable: %v", err)
