@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"strings"
 	"sync"
@@ -113,7 +114,7 @@ func NewPinItemState(spec core.PinSpec) *PinItemState {
 	}
 	var bmp *ui.Bitmap
 	if spec.ContentType == core.PinImage && spec.Image != nil {
-		bmp = ui.NewBitmap(spec.Image)
+		bmp = bitmapFromPixels(spec.Image)
 	}
 	st := &PinItemState{
 		Spec:     spec,
@@ -922,4 +923,13 @@ func buildPinContextMenu(m *ui.Menu, st *PinItemState, actions PinActions, onClo
 			onClose()
 		}
 	})
+}
+
+// For opaque pixels, straight and premultiplied RGBA are identical.
+// MyGo retains packed *image.RGBA without allocating another full bitmap.
+func bitmapFromPixels(img *image.NRGBA) *ui.Bitmap {
+	if isWindows && img.Opaque() {
+		return ui.NewBitmap(&image.RGBA{Pix: img.Pix, Stride: img.Stride, Rect: img.Rect})
+	}
+	return ui.NewBitmap(img)
 }

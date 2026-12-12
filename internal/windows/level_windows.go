@@ -4,6 +4,7 @@ package windows
 
 import (
 	"fmt"
+	"unsafe"
 
 	"github.com/10166/pingo/internal/capture"
 	"github.com/10166/pingo/internal/core"
@@ -50,4 +51,15 @@ func (d *desktop) SetOverlayFrame(h uintptr, r core.LogicalRect) error {
 // ResizePinPixels preserves the exact bitmap dimensions between integer DIPs.
 func ResizePinPixels(h uintptr, width, height int) error {
 	return position(h, 0, 0, uintptr(width), uintptr(height), noMove|noZOrder|noActivate)
+}
+
+// Reapply affinity after hiding/resizing the shell. Use the parallel path
+// only when the OS confirms exclusion rather than a black placeholder.
+func (*desktop) ExcludedFromCapture(h uintptr) bool {
+	if ok, _, _ := user.NewProc("SetWindowDisplayAffinity").Call(h, 0x11); ok == 0 {
+		return false
+	}
+	var mode uint32
+	ok, _, _ := user.NewProc("GetWindowDisplayAffinity").Call(h, uintptr(unsafe.Pointer(&mode)))
+	return ok != 0 && mode == 0x11
 }

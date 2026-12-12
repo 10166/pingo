@@ -113,11 +113,27 @@ func TestLiveWindowsPlatform(t *testing.T) {
 		}
 		return n > f.Width*f.Height/2
 	}
-	if !marker() {
+	overlayMarker := func() bool {
+		grab := p.Capturer.(interface {
+			CaptureOverlay(context.Context, core.DisplayID) (*core.CapturedFrame, *core.CaptureTiming, error)
+		})
+		f, _, err := grab.CaptureOverlay(ctx, primary.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Release()
+		xy := int(math.Round(180 * primary.Scale))
+		off := xy*f.BytesPerRow + xy*4
+		px := f.Pixels[off : off+4]
+		t.Logf("overlay sample %v", px)
+		return math.Abs(float64(px[0])-240) < 6 && math.Abs(float64(px[1])-10) < 6 && math.Abs(float64(px[2])-220) < 6
+	}
+
+	if !marker() || !overlayMarker() {
 		t.Fatal("reference patch missing before protection")
 	}
 	w.SetContentProtection(true)
-	if marker() {
+	if marker() || overlayMarker() {
 		t.Fatal("protected patch leaked into capture")
 	}
 }
@@ -217,4 +233,56 @@ func TestLiveWindowsControlSnap(t *testing.T) {
 		}
 	}
 	t.Fatalf("no native button: %+v", items)
+}
+
+// A real full-screen MyGo frame loop. Measure UI frame callbacks rather
+// than inferring panel scan-out or compositor presents from pointer events.
+func TestWindowsDragFrames(t *testing.T) {
+	if os.Getenv("PINGO_WINDOWS_LIVE") != "1" || os.Getenv("PINGO_PERF") != "1" {
+		t.Skip("opt-in full-screen drag")
+	}
+	screen := mygo.Screen.PrimaryDisplay()
+	b := screen.Bounds
+	d := core.DisplayInfo{Bounds: core.LogicalRect{W: float64(b.Width), H: float64(b.Height)}, Scale: screen.ScaleFactor}
+	size := d.Bounds.ToPhysical(d.Scale)
+	img := liveBackdrop(size.W, size.H)
+	samples := make(chan time.Duration, 1)
+	var w *mygo.Window
+	mygo.RunOnMain(func() {
+		st := NewOverlayState(d, nil, OverlayActions{})
+		st.BackdropImg = img
+		st.Backdrop = bitmapFromPixels(img)
+		st.DragMode = "select"
+		st.DragStart = core.LogicalPoint{X: 80, Y: 80}
+		st.Doc.AddItem(core.AnnotationItem{Tool: core.ToolRect, Bounds: core.LogicalRect{X: 20, Y: 20, W: 150, H: 70}, Style: st.Doc.Style()})
+		w = mygo.NewWindow(mygo.WindowOptions{Title: "PinGo drag benchmark", Width: b.Width, Height: b.Height, DisableResize: true, Frameless: true, Transparent: true, Panel: true, Content: ui.View(func() {
+			OverlayView(st)
+			var start time.Time
+			i := 0
+			ui.OnFrame(func(f ui.Frame) bool {
+				i++
+				if i == 20 {
+					start = time.Now()
+				}
+				if i == 260 {
+					samples <- time.Since(start)
+					return false
+				}
+				pt := core.LogicalPoint{X: d.Bounds.W * (.55 + .22*math.Sin(float64(i)*.04)), Y: d.Bounds.H * (.55 + .18*math.Cos(float64(i)*.06))}
+				overlayDragMove(st, ui.PointerEvent{}, pt)
+				st.Touch()
+				return true
+			})
+		})})
+		w.SetBounds(b)
+		w.SetAlwaysOnTop(true)
+		w.Show()
+	})
+	defer w.Destroy()
+	select {
+	case dt := <-samples:
+		t.Logf("%v: 240 frame intervals in %v, %.1f Hz", size, dt, 240/dt.Seconds())
+	case <-time.After(25 * time.Second):
+		t.Fatal("frame timeout")
+	}
 }

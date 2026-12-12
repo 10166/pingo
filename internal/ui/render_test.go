@@ -1201,7 +1201,6 @@ func TestPrefsWindowLightDarkAndUpdates(t *testing.T) {
 		{platformText("权限", "OCR 语言"), prefsTabPermissions},
 		{"更新与关于", prefsTabUpdates},
 	} {
-
 		if err := tester.Click(tab.label); err != nil {
 			t.Fatalf("Click tab %q failed: %v", tab.label, err)
 		}

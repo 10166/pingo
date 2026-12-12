@@ -575,7 +575,6 @@ func PrefsView(st *PrefsState, onClose func()) {
 
 				ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 					for _, item := range navItems {
-
 						it := item
 						prefsSidebarItem(pal, it.id, it.label, it.icon, st, it.badge)
 					}

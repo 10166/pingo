@@ -8,11 +8,14 @@ import (
 	"image/draw"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/makiuchi-d/gozxing"
+	"github.com/makiuchi-d/gozxing/oned"
 	"github.com/makiuchi-d/gozxing/qrcode"
 	"golang.org/x/image/font"
 	"golang.org/x/image/font/opentype"
@@ -34,6 +37,25 @@ func qrFixture(t *testing.T) image.Image {
 		}
 	}
 	return img
+}
+
+func TestCode128(t *testing.T) {
+	const payload = "PinGo123"
+	code, err := oned.NewCode128Writer().EncodeWithoutHint(payload, gozxing.BarcodeFormat_CODE_128, 480, 120)
+	if err != nil {
+		t.Fatal(err)
+	}
+	img := image.NewGray(image.Rect(0, 0, 480, 120))
+	for y := range 120 {
+		for x := range 480 {
+			if !code.Get(x, y) {
+				img.Pix[y*480+x] = 255
+			}
+		}
+	}
+	if codes := readCodes(img); len(codes) != 1 || codes[0].Payload != payload {
+		t.Fatal(codes)
+	}
 }
 
 func TestQRCode(t *testing.T) {
@@ -97,5 +119,44 @@ func TestLiveWindowsOCR(t *testing.T) {
 		} else if len(res.Blocks) == 0 || !strings.Contains(strings.ReplaceAll(res.FullText, " ", ""), "中文识别") || res.Blocks[0].Box.W <= 0 {
 			t.Errorf("unexpected text %q", res.FullText)
 		}
+	}
+}
+
+func TestWindowsOCRPerf(t *testing.T) {
+	if os.Getenv("PINGO_WINDOWS_LIVE") != "1" || os.Getenv("PINGO_PERF") != "1" {
+		t.Skip("opt-in OCR stress")
+	}
+	for _, size := range []image.Point{{X: 720, Y: 220}, {X: 3840, Y: 2160}} {
+		img := textFixture(t, size.X, size.Y)
+		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+		defer cancel()
+		var d []time.Duration
+		var m runtime.MemStats
+		var base uint64
+		n := 100
+		if size.X > 1000 {
+			n = 10
+		}
+		for i := 0; i <= n; i++ {
+			res, err := (nativeOCR{}).Recognize(ctx, img)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(res.Blocks) == 0 {
+				t.Fatal("no text")
+			}
+			if i == 0 {
+				runtime.GC()
+				runtime.ReadMemStats(&m)
+				base = m.HeapAlloc
+				continue
+			}
+			d = append(d, res.Elapsed)
+		}
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		runtime.KeepAlive(img)
+		slices.Sort(d)
+		t.Logf("%v n=%d median=%v p95=%v live Go heap delta %.2f MiB", size, n, d[(n-1)/2], d[(n*95+99)/100-1], float64(int64(m.HeapAlloc)-int64(base))/(1<<20))
 	}
 }

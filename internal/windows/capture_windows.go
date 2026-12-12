@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"image"
+
+	"sync"
 	"time"
 	"unsafe"
 
@@ -14,16 +16,25 @@ import (
 
 func (d *desktop) CaptureDisplay(ctx context.Context, id core.DisplayID) (*core.CapturedFrame, *core.CaptureTiming, error) {
 	start := time.Now()
-	f, err := d.capture(ctx, id, nil)
+	f, err := d.capture(ctx, id, nil, false)
 	ns := time.Since(start).Nanoseconds()
 	return f, &core.CaptureTiming{HotkeyAt: start, SampleBufferReadyNs: ns, TotalFreezeNs: ns}, err
 }
 
 func (d *desktop) CaptureRect(ctx context.Context, id core.DisplayID, r core.LogicalRect) (*core.CapturedFrame, error) {
-	return d.capture(ctx, id, &r)
+	return d.capture(ctx, id, &r, false)
 }
 
-func (d *desktop) capture(ctx context.Context, id core.DisplayID, region *core.LogicalRect) (*core.CapturedFrame, error) {
+// CaptureOverlay folds the channel swap into the only copy out of GDI.
+// The standard capture API continues to supply top-down BGRA.
+func (d *desktop) CaptureOverlay(ctx context.Context, id core.DisplayID) (*core.CapturedFrame, *core.CaptureTiming, error) {
+	start := time.Now()
+	frame, err := d.capture(ctx, id, nil, true)
+	elapsed := time.Since(start).Nanoseconds()
+	return frame, &core.CaptureTiming{HotkeyAt: start, SampleBufferReadyNs: elapsed, TotalFreezeNs: elapsed}, err
+}
+
+func (d *desktop) capture(ctx context.Context, id core.DisplayID, region *core.LogicalRect, rgba bool) (*core.CapturedFrame, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -39,19 +50,35 @@ func (d *desktop) capture(ctx context.Context, id core.DisplayID, region *core.L
 		if bounds.Empty() || r.Empty() {
 			return nil, fmt.Errorf("empty capture on display %d", id)
 		}
-		pix, err := readPixels(r)
+		format := core.PixelFormatBGRA8
+		if rgba {
+			format = core.PixelFormatRGBA8
+		}
+		var pix []byte
+		// Only the active full-screen frame uses desktop duplication. Rotated,
+		// remote, unavailable or secondary-adapter outputs fall back to GDI.
+		if rgba && region == nil && d.gpuMu.TryLock() {
+			if !d.closed {
+				pix, _ = d.gpu.read(m)
+			}
+			d.gpuMu.Unlock()
+		}
+		var err error
+		if pix == nil {
+			pix, err = readPixels(r, rgba)
+		}
 		if err != nil {
 			return nil, err
 		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		return &core.CapturedFrame{DisplayID: id, Bounds: bounds, Scale: m.Scale, Width: r.Dx(), Height: r.Dy(), BytesPerRow: r.Dx() * 4, Format: core.PixelFormatBGRA8, Pixels: pix}, nil
+		return &core.CapturedFrame{DisplayID: id, Bounds: bounds, Scale: m.Scale, Width: r.Dx(), Height: r.Dy(), BytesPerRow: r.Dx() * 4, Format: format, Pixels: pix}, nil
 	}
 	return nil, fmt.Errorf("unknown display %d", id)
 }
 
-func readPixels(r image.Rectangle) ([]byte, error) {
+func readPixels(r image.Rectangle, rgba bool) ([]byte, error) {
 	defer perMonitor()()
 	screen, _, err := procGetDC.Call(0)
 	if screen == 0 {
@@ -86,9 +113,34 @@ func readPixels(r image.Rectangle) ([]byte, error) {
 		return nil, fmt.Errorf("BitBlt: %w", err)
 	}
 	procGdiFlush.Call()
-	pix := append([]byte(nil), unsafe.Slice(data, r.Dx()*r.Dy()*4)...)
-	for i := 3; i < len(pix); i += 4 {
-		pix[i] = 255
+	return copyDesktop(data, r.Dx()*r.Dy(), rgba), nil
+}
+func copyDesktop(data *byte, n int, rgba bool) []byte {
+	pix := make([]byte, n*4)
+	src := unsafe.Slice((*uint32)(unsafe.Pointer(data)), n)
+	dst := unsafe.Slice((*uint32)(unsafe.Pointer(&pix[0])), n)
+	// Disjoint stripes, joined before deselecting the DIB.
+	stripes := min(8, 1+n/(512*1024))
+	var wg sync.WaitGroup
+	for i := range stripes {
+		lo, hi := i*n/stripes, (i+1)*n/stripes
+		convert := func() {
+			if rgba {
+				for j, v := range src[lo:hi] {
+					dst[lo+j] = 0xff000000 | v&0xff00 | (v&0xff)<<16 | (v>>16)&0xff
+				}
+			} else {
+				for j, v := range src[lo:hi] {
+					dst[lo+j] = v | 0xff000000
+				}
+			}
+		}
+		if i+1 == stripes {
+			convert()
+		} else {
+			wg.Go(convert)
+		}
 	}
-	return pix, nil
+	wg.Wait()
+	return pix
 }

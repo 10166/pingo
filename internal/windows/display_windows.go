@@ -13,6 +13,9 @@ import (
 )
 
 type desktop struct {
+	gpuMu    sync.Mutex
+	gpu      gpuReader
+	closed   bool
 	mu       sync.RWMutex
 	monitors []monitor
 }
@@ -51,7 +54,17 @@ func (d *desktop) RefreshDisplays(ctx context.Context) error {
 	return nil
 }
 
-func (d *desktop) Warmup(ctx context.Context) error { return d.RefreshDisplays(ctx) }
+func (d *desktop) Warmup(ctx context.Context) error {
+	if err := d.RefreshDisplays(ctx); err != nil {
+		return err
+	}
+	d.gpuMu.Lock()
+	defer d.gpuMu.Unlock()
+	if !d.closed {
+		_ = d.gpu.init()
+	}
+	return nil
+}
 
 func (d *desktop) snapshot() []monitor {
 	d.mu.RLock()
@@ -68,7 +81,21 @@ func (d *desktop) Displays() []core.DisplayInfo {
 	return out
 }
 
+// ReleaseIdle drops D3D's staging allocations after a capture burst.
+func (d *desktop) ReleaseIdle() {
+	d.gpuMu.Lock()
+	d.gpu.close()
+	if !d.closed {
+		_ = d.gpu.init()
+	}
+	d.gpuMu.Unlock()
+}
+
 func (d *desktop) Close() error {
+	d.gpuMu.Lock()
+	d.closed = true
+	d.gpu.close()
+	d.gpuMu.Unlock()
 	d.mu.Lock()
 	d.monitors = nil
 	d.mu.Unlock()

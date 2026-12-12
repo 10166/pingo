@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -63,15 +64,18 @@ type AppController struct {
 	toastCtrl   *ui.ToastController
 
 	// Active session state
-	intent        captureIntent
-	activeDisplay core.DisplayInfo
-	activeFrame   *core.CapturedFrame
-	activeBatch   *capture.CaptureBatch
-	captureReady  chan struct{}
-	cachedWindows []core.WindowInfo
-	lastSample    *capture.MagnifierSample
-	reannotatePin *core.PinSpec
-	pendingRepeat *core.LogicalRect
+	intent              captureIntent
+	interactive, frozen time.Duration
+	activeDisplay       core.DisplayInfo
+	activeFrame         *core.CapturedFrame
+	activeBatch         *capture.CaptureBatch
+	captureReady        chan struct{}
+	frameReady          chan struct{}
+	reclaim             *time.Timer
+	cachedWindows       []core.WindowInfo
+	lastSample          *capture.MagnifierSample
+	reannotatePin       *core.PinSpec
+	pendingRepeat       *core.LogicalRect
 
 	// Scroll capture loop
 	scrollMu     sync.Mutex // serializes stitching and teardown, never held for UI calls
@@ -256,6 +260,9 @@ func (c *AppController) Start() {
 
 	primary := c.primaryLogicalDisplay()
 	c.overlayCtrl.Prewarm(primary)
+	if runtime.GOOS == "windows" {
+		time.AfterFunc(2*time.Second, debug.FreeOSMemory)
+	}
 
 	applyThemeSource(c.loadConfig().Appearance)
 	c.setupAppMenu()
@@ -347,6 +354,9 @@ func (c *AppController) setupAppMenu() {
 // Shutdown releases all active windows, global shortcuts, and capture resources.
 func (c *AppController) Shutdown() {
 	c.mu.Lock()
+	if c.reclaim != nil {
+		c.reclaim.Stop()
+	}
 	uc := c.updateCancel
 	c.updateCancel = nil
 	c.mu.Unlock()
@@ -551,6 +561,7 @@ func (c *AppController) registerHotkeys(hk core.HotkeyConfig) {
 // Stage 1 immediately expands the pre-warmed 1x1 overlay shell;
 // Stage 2 concurrently locks the IOSurface/SampleBuffer frame from ScreenCaptureKit.
 func (c *AppController) BeginCapture(intent captureIntent) {
+	tHotkey := time.Now()
 	if c.scrollActive.Load() {
 		c.cancelScrollCapture()
 	}
@@ -570,19 +581,23 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 	}
 
 	readyCh := make(chan struct{})
+	frameReady := make(chan struct{})
 	c.mu.Lock()
 	c.intent = intent
 	c.reannotatePin = nil
 	c.lastSample = nil
 	c.activeFrame = nil
 	c.captureReady = readyCh
+	c.frameReady = frameReady
+	if c.reclaim != nil {
+		c.reclaim.Stop()
+	}
 	if c.activeBatch != nil {
 		c.activeBatch.Release()
 		c.activeBatch = nil
 	}
 	c.mu.Unlock()
 
-	tHotkey := time.Now()
 	cursor := c.platform.Inspector.CursorPosition()
 	displays := c.platform.Capturer.Displays()
 	activeDisp, ok := capture.ResolveActiveDisplay(displays, cursor)
@@ -590,6 +605,17 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 		activeDisp = c.primaryLogicalDisplay()
 	}
 	cursorLocal := capture.LogicalPointToDisplayLocal(activeDisp, cursor)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	var session *capture.CaptureSession
+	var err error
+	parallel := false
+	if runtime.GOOS == "windows" && len(displays) > 0 {
+		c.overlayCtrl.Prewarm(activeDisp)
+		if guard, ok := c.platform.WindowLevel.(interface{ ExcludedFromCapture(uintptr) bool }); ok {
+			parallel = guard.ExcludedFromCapture(c.overlayCtrl.NativeHandle())
+		}
+		session, err = c.captureCrd.StartOverlay(ctx, displays, activeDisp, cursor)
+	}
 	windows, _ := c.platform.Inspector.ListVisibleWindows()
 	var elems []core.UIElementInfo
 	if runtime.GOOS != "windows" && c.perms.CanSnapUIElements() {
@@ -608,89 +634,94 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 	default:
 		overlayIntent = ui.IntentStandard
 	}
-	c.overlayCtrl.SetIntent(overlayIntent)
 	c.mu.Unlock()
 
-	// Capture active display while the pre-warmed overlay is still 1x1 hidden (~50ms)
-	// so ScreenCaptureKit never captures a Stage-1 mask or magnifier into the frozen frame,
-	// then immediately expand and attach the materialized backdrop atomically on the UI thread.
+	// WDA_EXCLUDEFROMCAPTURE lets Windows render the selector while capture
+	// reads the underlying desktop. Otherwise leave the shell hidden.
+	show := func() {
+		c.overlayCtrl.BeginSessionAt(activeDisp, windows, elems, cursorLocal)
+		c.overlayCtrl.SetIntent(overlayIntent)
+		c.interactive = time.Since(tHotkey)
+		_ = c.state.Transition(app.StateOverlayActive)
+	}
+	if parallel {
+		show()
+	}
 	go func() {
 		defer close(readyCh)
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
-		session, err := c.captureCrd.StartCapture(ctx)
-		if err != nil {
-			runOnUI(func() {
-				c.showToast("截屏失败", err.Error(), "error")
-				c.handleOverlayCancel()
-			})
-			return
+		if session == nil && err == nil {
+			session, err = c.captureCrd.StartCapture(ctx)
 		}
-		res := <-session.ActiveReady()
-		if res.Err != nil || res.Frame == nil {
-			batch, _ := session.Wait()
-			if batch != nil {
-				batch.Release()
+		var res capture.ActiveResult
+		if err == nil {
+			res = <-session.ActiveReady()
+			err = res.Err
+			if err == nil {
+				_, err = c.platform.MaterializePixels(res.Frame)
 			}
-			runOnUI(func() {
-				c.showToast("截屏失败", fmt.Sprint(res.Err), "error")
-				c.handleOverlayCancel()
-			})
-			return
 		}
-
-		if res.Timing != nil {
-			res.Timing.HotkeyAt = tHotkey
-			res.Timing.TotalFreezeNs = time.Since(tHotkey).Nanoseconds()
-			log.Printf("pingo: capture timing interactive=%dms freeze=%dms metalBind=%dus",
-				res.Timing.TotalInteractiveNs/1e6,
-				res.Timing.TotalFreezeNs/1e6,
-				res.Timing.MetalBindNs/1e3,
-			)
-		}
-
-		if _, err := c.platform.MaterializePixels(res.Frame); err != nil {
-			batch, _ := session.Wait()
-			if batch != nil {
-				batch.Release()
-			}
-			runOnUI(func() {
-				c.showToast("截屏像素读取失败", err.Error(), "error")
-				c.handleOverlayCancel()
-			})
-			return
-		}
-
-		c.state.AttachFrames(res.Frame)
+		freeze := time.Since(tHotkey)
 		c.mu.Lock()
-		c.activeFrame = res.Frame
-		repeatRect := c.pendingRepeat
-		c.pendingRepeat = nil
+		current := c.captureReady == readyCh
+		if current && err == nil {
+			c.activeFrame = res.Frame
+			c.state.AttachFrames(res.Frame)
+		}
 		c.mu.Unlock()
-
-		runOnUI(func() {
-			c.overlayCtrl.SetIntent(overlayIntent)
-			c.overlayCtrl.BeginSessionAt(activeDisp, windows, elems, cursorLocal)
-			c.overlayCtrl.AttachCapturedFrame(res.Frame)
-			if repeatRect != nil && !repeatRect.Empty() {
-				local := capture.LogicalToDisplayLocal(activeDisp, *repeatRect)
-				st := c.overlayCtrl.State()
-				st.Selection = local
-				st.HasSelection = true
-				st.Touch()
+		// A very early copy/save can be waiting on the UI thread.
+		close(frameReady)
+		if current {
+			runOnUI(func() {
+				c.mu.Lock()
+				if c.captureReady != readyCh || (parallel && !c.overlayCtrl.IsActive()) {
+					c.mu.Unlock()
+					return
+				}
+				repeatRect := c.pendingRepeat
+				c.pendingRepeat = nil
+				c.mu.Unlock()
+				if err != nil {
+					c.showToast("截屏失败", err.Error(), "error")
+					c.handleOverlayCancel()
+					return
+				}
+				if !parallel {
+					show()
+				}
+				c.frozen = freeze
+				c.overlayCtrl.AttachCapturedFrame(res.Frame)
+				if repeatRect != nil && !repeatRect.Empty() {
+					local := capture.LogicalToDisplayLocal(activeDisp, *repeatRect)
+					st := c.overlayCtrl.State()
+					st.Selection = local
+					st.HasSelection = true
+					st.Touch()
+				}
+				if res.Timing != nil {
+					res.Timing.HotkeyAt = tHotkey
+					res.Timing.TotalInteractiveNs = c.interactive.Nanoseconds()
+					res.Timing.TotalFreezeNs = freeze.Nanoseconds()
+					log.Printf("pingo: capture interactive=%v freeze=%v attached=%v", c.interactive, freeze, time.Since(tHotkey))
+				}
+			})
+		}
+		if session != nil {
+			batch, _ := session.Wait()
+			if batch != nil {
+				c.mu.Lock()
+				if c.captureReady == readyCh && err == nil {
+					c.activeBatch = batch
+					for _, f := range batch.Frames {
+						if f != res.Frame {
+							c.state.AttachFrames(f)
+						}
+					}
+				} else {
+					batch.Release()
+				}
+				c.mu.Unlock()
 			}
-			_ = c.state.Transition(app.StateOverlayActive)
-		})
-
-		batch, _ := session.Wait()
-		if batch != nil {
-			c.state.AttachFrames(batch.ActiveFrame)
-			for _, f := range batch.Frames {
-				c.state.AttachFrames(f)
-			}
-			c.mu.Lock()
-			c.activeBatch = batch
-			c.mu.Unlock()
 		}
 	}()
 }
@@ -731,7 +762,7 @@ func (c *AppController) ensureCompositedSelection(rect core.LogicalRect) (*image
 	c.mu.Lock()
 	disp := c.activeDisplay
 	frame := c.activeFrame
-	readyCh := c.captureReady
+	readyCh := c.frameReady
 	rePin := c.reannotatePin
 	c.mu.Unlock()
 
@@ -931,6 +962,32 @@ func (c *AppController) handleOverlayCancel() {
 	c.dismissToIdle()
 }
 
+func (c *AppController) scheduleReclaimLocked() {
+	if runtime.GOOS != "windows" || !mygo.App.IsReady() {
+		return
+	}
+	if c.reclaim != nil {
+		c.reclaim.Stop()
+	}
+	c.reclaim = time.AfterFunc(750*time.Millisecond, func() {
+		recycled := false
+		mygo.RunOnMain(func() {
+			if c.state.State() == app.StateIdle {
+				c.overlayCtrl.RecycleShell()
+				recycled = true
+			}
+		})
+		if !recycled {
+			return
+		}
+		if idle, ok := c.platform.Capturer.(interface{ ReleaseIdle() }); ok {
+			idle.ReleaseIdle()
+		}
+		// Allow the last UI frame and driver cleanup to finish before GC.
+		time.AfterFunc(450*time.Millisecond, debug.FreeOSMemory)
+	})
+}
+
 func (c *AppController) dismissToIdle() {
 	c.overlayCtrl.Dismiss()
 	c.mu.Lock()
@@ -940,6 +997,8 @@ func (c *AppController) dismissToIdle() {
 	}
 	c.activeFrame = nil
 	c.captureReady = nil
+	c.frameReady = nil
+	c.scheduleReclaimLocked()
 	c.cachedWindows = nil
 	c.lastSample = nil
 	c.reannotatePin = nil
@@ -960,6 +1019,8 @@ func (c *AppController) dismissToPin() {
 	}
 	c.activeFrame = nil
 	c.captureReady = nil
+	c.frameReady = nil
+	c.scheduleReclaimLocked()
 	c.cachedWindows = nil
 	c.lastSample = nil
 	c.reannotatePin = nil
@@ -1362,6 +1423,9 @@ func (c *AppController) handleStartScroll(rect core.LogicalRect) {
 }
 
 func (c *AppController) finishScrollCapture() {
+	if !c.scrollActive.Load() {
+		return
+	}
 	c.stopScrollLoop()
 	c.scrollMu.Lock()
 	stitched, err := c.stitcher.Finalize()

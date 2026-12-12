@@ -166,6 +166,19 @@ func (c *Coordinator) StartCapture(ctx context.Context) (*CaptureSession, error)
 		return nil, ErrNoDisplays
 	}
 
+	return c.start(ctx, displays, active, cursor, false)
+}
+
+// StartOverlay uses the controller's resolved display and window snapshot.
+// The cursor can move between hotkey dispatch and the capture goroutine.
+func (c *Coordinator) StartOverlay(ctx context.Context, displays []core.DisplayInfo, active core.DisplayInfo, cursor core.LogicalPoint) (*CaptureSession, error) {
+	if len(displays) == 0 {
+		return nil, ErrNoDisplays
+	}
+	return c.start(ctx, displays, active, cursor, true)
+}
+
+func (c *Coordinator) start(ctx context.Context, displays []core.DisplayInfo, active core.DisplayInfo, cursor core.LogicalPoint, overlay bool) (*CaptureSession, error) {
 	secondaries := make([]core.DisplayInfo, 0, len(displays)-1)
 	for _, d := range displays {
 		if d.ID != active.ID {
@@ -197,7 +210,13 @@ func (c *Coordinator) StartCapture(ctx context.Context) (*CaptureSession, error)
 	go func(d core.DisplayInfo) {
 		defer wg.Done()
 		close(activeStarted)
-		frame, timing, err := c.capturer.CaptureDisplay(ctx, d.ID)
+		grab := c.capturer.CaptureDisplay
+		if direct, ok := c.capturer.(interface {
+			CaptureOverlay(context.Context, core.DisplayID) (*core.CapturedFrame, *core.CaptureTiming, error)
+		}); ok && overlay {
+			grab = direct.CaptureOverlay
+		}
+		frame, timing, err := grab(ctx, d.ID)
 		ar := ActiveResult{
 			Display: d,
 			Frame:   frame,
@@ -225,7 +244,7 @@ func (c *Coordinator) StartCapture(ctx context.Context) (*CaptureSession, error)
 	var winWg sync.WaitGroup
 	var windows []core.WindowInfo
 	var winErr error
-	if c.inspector != nil {
+	if c.inspector != nil && !overlay {
 		winWg.Add(1)
 		go func() {
 			defer winWg.Done()

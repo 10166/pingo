@@ -313,6 +313,23 @@ func (oc *OverlayController) Prewarm(display core.DisplayInfo) {
 	oc.mu.Unlock()
 }
 
+// RecycleShell discards the last full-screen DirectComposition surface.
+// Keep a hidden replacement alive before destroying the old window so the
+// application never sees a last-window close. Call on the UI thread.
+func (oc *OverlayController) RecycleShell() {
+	oc.mu.Lock()
+	old := oc.win
+	if oc.active || old == nil || old.IsDestroyed() {
+		oc.mu.Unlock()
+		return
+	}
+	display := oc.state.Display
+	oc.prewarmed = false
+	oc.mu.Unlock()
+	oc.Prewarm(display)
+	old.Destroy()
+}
+
 // SetInitialCursor updates the cursor position used for initial hover snapping before pointer move.
 func (oc *OverlayController) SetInitialCursor(pt core.LogicalPoint) {
 	oc.mu.Lock()
@@ -420,7 +437,7 @@ func (oc *OverlayController) AttachFrozenImage(img *image.NRGBA) {
 		}
 		st.BackdropImg = img
 		if st.Backdrop == nil {
-			st.Backdrop = ui.NewBitmap(img)
+			st.Backdrop = bitmapFromPixels(img)
 		} else {
 			st.Backdrop.Update(img)
 		}
@@ -1938,6 +1955,9 @@ func frameToNRGBA(frame *core.CapturedFrame) *image.NRGBA {
 	}
 	if len(frame.Pixels) < bpr*frame.Height {
 		return nil
+	}
+	if isWindows && frame.Format == core.PixelFormatRGBA8 {
+		return &image.NRGBA{Pix: frame.Pixels, Stride: bpr, Rect: image.Rect(0, 0, frame.Width, frame.Height)}
 	}
 	out := image.NewNRGBA(image.Rect(0, 0, frame.Width, frame.Height))
 	for y := 0; y < frame.Height; y++ {

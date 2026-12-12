@@ -59,7 +59,10 @@ func (o *object) call(slot int, args ...uintptr) error {
 		return fmt.Errorf("missing COM object for slot %d", slot)
 	}
 	hr, _, _ := syscall.SyscallN(o.vt[slot], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
-	return hresult(hr, fmt.Sprintf("COM slot %d", slot))
+	if int32(hr) < 0 {
+		return hresult(hr, fmt.Sprintf("COM slot %d", slot))
+	}
+	return nil
 }
 func (o *object) release() {
 	if o != nil {
@@ -70,6 +73,9 @@ func (o *object) release() {
 //go:uintptrescapes
 func (o *object) get(slot int, args ...uintptr) (*object, error) {
 	var v *object
+	var pin runtime.Pinner
+	pin.Pin(&v)
+	defer pin.Unpin()
 	err := o.call(slot, append(args, uintptr(unsafe.Pointer(&v)))...)
 	return v, err
 }
