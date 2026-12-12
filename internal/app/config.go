@@ -16,13 +16,13 @@ import (
 	"github.com/10166/pingo/internal/core"
 )
 
-// DefaultConfigPath returns ~/Library/Application Support/PinGo/config.json.
+// DefaultConfigPath uses Application Support on macOS and Roaming on Windows.
 func DefaultConfigPath() (string, error) {
-	home, err := os.UserHomeDir()
+	dir, err := os.UserConfigDir()
 	if err != nil {
-		return "", fmt.Errorf("resolve user home dir: %w", err)
+		return "", fmt.Errorf("resolve config directory: %w", err)
 	}
-	return filepath.Join(home, "Library", "Application Support", "PinGo", "config.json"), nil
+	return filepath.Join(dir, "PinGo", "config.json"), nil
 }
 
 // ConfigStore persists PinGo preferences to JSON on disk.

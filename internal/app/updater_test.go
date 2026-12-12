@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -112,15 +113,24 @@ func TestSelectReleaseAsset(t *testing.T) {
 	}{
 		{"amd64", "amd64", []githubReleaseAsset{arm, amd}, amd},
 		{"arm64", "arm64", []githubReleaseAsset{amd, arm}, arm},
-		{"first available DMG", "386", []githubReleaseAsset{amd, arm}, amd},
+		{"wrong architecture", "386", []githubReleaseAsset{amd, arm}, githubReleaseAsset{BrowserDownloadURL: page}},
 		{"release page", "arm64", nil, githubReleaseAsset{BrowserDownloadURL: page}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			name, url := selectReleaseAsset(tc.assets, page, tc.arch)
+			name, url := selectReleaseAsset(tc.assets, page, "darwin", tc.arch)
 			if name != tc.want.Name || url != tc.want.BrowserDownloadURL {
 				t.Fatalf("got (%q, %q), want %+v", name, url, tc.want)
 			}
 		})
+	}
+}
+
+func TestPlatformPackages(t *testing.T) {
+	a := []githubReleaseAsset{{Name: "PinGo.dmg", BrowserDownloadURL: "universal"}, {Name: "PinGo-arm64.dmg", BrowserDownloadURL: "mac"}, {Name: "PinGo-windows-arm64.zip", BrowserDownloadURL: "zip"}, {Name: "PinGo-windows-amd64.exe", BrowserDownloadURL: "portable"}, {Name: "pingo-setup-1.1.0-amd64.exe", BrowserDownloadURL: "setup"}}
+	for _, tc := range []struct{ os, arch, want string }{{"windows", "amd64", "setup"}, {"windows", "arm64", "zip"}, {"darwin", "arm64", "mac"}, {"darwin", "amd64", "universal"}, {"linux", "amd64", "page"}} {
+		if _, got := selectReleaseAsset(a, "page", tc.os, tc.arch); got != tc.want {
+			t.Errorf("%+v got %s", tc, got)
+		}
 	}
 }
 
@@ -165,7 +175,11 @@ func TestUpdateCheckerGitHubResponses(t *testing.T) {
 	if !info.HasUpdate || info.LatestVersion != "1.1.0" || info.TagName != "v1.1.0" {
 		t.Fatalf("unexpected update info: %+v", info)
 	}
-	if info.DownloadURL != "https://example.com/pingo.dmg" || info.AssetName != "PinGo-v1.1.0.dmg" {
+	if runtime.GOOS != "darwin" {
+		if info.DownloadURL != info.HTMLURL || info.AssetName != "" {
+			t.Fatal(info)
+		}
+	} else if info.DownloadURL != "https://example.com/pingo.dmg" || info.AssetName != "PinGo-v1.1.0.dmg" {
 		t.Fatalf("unexpected selected asset: name=%q url=%q", info.AssetName, info.DownloadURL)
 	}
 

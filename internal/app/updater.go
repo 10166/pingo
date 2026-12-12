@@ -174,7 +174,7 @@ func (u *UpdateChecker) Check(ctx context.Context) (*core.UpdateInfo, error) {
 	if latest == "" {
 		latest = NormalizeVersion(rel.Name)
 	}
-	assetName, downloadURL := selectReleaseAsset(rel.Assets, rel.HTMLURL, runtime.GOARCH)
+	assetName, downloadURL := selectReleaseAsset(rel.Assets, rel.HTMLURL, runtime.GOOS, runtime.GOARCH)
 	releaseName := strings.TrimSpace(rel.Name)
 	if releaseName == "" {
 		releaseName = rel.TagName
@@ -196,21 +196,53 @@ func (u *UpdateChecker) Check(ctx context.Context) (*core.UpdateInfo, error) {
 	}, nil
 }
 
-func selectReleaseAsset(assets []githubReleaseAsset, fallbackHTMLURL, arch string) (name, url string) {
-	archToken := strings.ToLower(arch)
+func selectReleaseAsset(assets []githubReleaseAsset, fallbackHTMLURL, goos, arch string) (name, url string) {
+	url = strings.TrimSpace(fallbackHTMLURL)
+	best := 0
 	for _, a := range assets {
-		lower := strings.ToLower(a.Name)
-		if strings.HasSuffix(lower, ".dmg") && strings.Contains(lower, archToken) && a.BrowserDownloadURL != "" {
-			return a.Name, a.BrowserDownloadURL
+		n := strings.ToLower(a.Name)
+		if strings.TrimSpace(a.BrowserDownloadURL) == "" {
+			continue
+		}
+		score := 0
+		switch {
+		case goos == "darwin" && strings.HasSuffix(n, ".dmg"):
+			score = 1
+		case goos == "windows" && strings.HasSuffix(n, ".exe"):
+			score = 2
+			if strings.Contains(n, "setup") || strings.Contains(n, "installer") {
+				score = 3
+			}
+		case goos == "windows" && strings.HasSuffix(n, ".zip") && (strings.Contains(n, "windows") || strings.Contains(n, "win64")):
+			score = 1
+		default:
+			continue
+		}
+		target := ""
+		for _, token := range strings.FieldsFunc(n, func(r rune) bool { return strings.ContainsRune("-_. ", r) }) {
+			switch token {
+			case "amd64", "x64", "x86_64":
+				target = "amd64"
+			case "arm64", "aarch64":
+				target = "arm64"
+			case "386", "x86":
+				target = "386"
+			}
+		}
+		if strings.Contains(n, "x86_64") {
+			target = "amd64"
+		}
+		if target != "" {
+			if target != arch {
+				continue
+			}
+			score += 4
+		}
+		if score > best {
+			best, name, url = score, a.Name, a.BrowserDownloadURL
 		}
 	}
-	for _, a := range assets {
-		lower := strings.ToLower(a.Name)
-		if strings.HasSuffix(lower, ".dmg") && a.BrowserDownloadURL != "" {
-			return a.Name, a.BrowserDownloadURL
-		}
-	}
-	return "", strings.TrimSpace(fallbackHTMLURL)
+	return
 }
 
 // NormalizeVersion strips whitespace and a leading "v"/"V" prefix.
