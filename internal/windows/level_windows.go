@@ -4,6 +4,7 @@ package windows
 
 import (
 	"fmt"
+
 	"github.com/10166/pingo/internal/capture"
 	"github.com/10166/pingo/internal/core"
 )
@@ -19,17 +20,20 @@ const (
 
 func position(h, x, y, w, height, flags uintptr) error {
 	defer perMonitor()()
-	if ok, _, err := user.NewProc("SetWindowPos").Call(h, topmost, x, y, w, height, flags); ok == 0 {
+	if ok, _, err := procSetWindowPos.Call(h, topmost, x, y, w, height, flags); ok == 0 {
 		return fmt.Errorf("SetWindowPos: %w", err)
 	}
 	return nil
 }
+
 func (*desktop) ElevateToOverlay(h uintptr) error {
 	return position(h, 0, 0, 0, 0, noMove|noSize|noActivate)
 }
+
 func (*desktop) OrderOutAndShrink(h uintptr) error {
 	return position(h, 0, 0, 1, 1, noMove|noZOrder|noActivate|hideWindow)
 }
+
 func (d *desktop) SetOverlayFrame(h uintptr, r core.LogicalRect) error {
 	display, ok := capture.ResolveActiveDisplay(d.Displays(), core.LogicalPoint{X: r.X + r.W/2, Y: r.Y + r.H/2})
 	if ok {

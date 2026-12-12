@@ -1,10 +1,11 @@
 package windows
 
 import (
-	"github.com/10166/pingo/internal/capture"
-	"github.com/10166/pingo/internal/core"
 	"image"
 	"math"
+
+	"github.com/10166/pingo/internal/capture"
+	"github.com/10166/pingo/internal/core"
 )
 
 type monitor struct {
@@ -16,6 +17,7 @@ type monitor struct {
 // MyGo beta.12 rounds display origins at the smallest DPI, independently
 // of offsets and lengths at the monitor's own DPI. Ties go toward +infinity.
 func dip(n, dpi int) float64 { return math.Floor(float64(n*96)/float64(dpi) + 0.5) }
+
 func layout(ms []monitor) {
 	minDPI := ms[0].dpi
 	for _, m := range ms {
@@ -29,14 +31,17 @@ func layout(ms []monitor) {
 		m.WorkArea = m.logical(m.work)
 	}
 }
+
 func (m monitor) logical(r image.Rectangle) core.LogicalRect {
 	off := r.Min.Sub(m.pixels.Min)
 	return core.LogicalRect{X: m.Bounds.X + dip(off.X, m.dpi), Y: m.Bounds.Y + dip(off.Y, m.dpi), W: dip(r.Dx(), m.dpi), H: dip(r.Dy(), m.dpi)}
 }
+
 func (m monitor) cursor(p image.Point) core.LogicalPoint {
 	off := p.Sub(m.pixels.Min)
 	return core.LogicalPoint{X: m.Bounds.X + math.Floor(float64(off.X)*96/float64(m.dpi)), Y: m.Bounds.Y + math.Floor(float64(off.Y)*96/float64(m.dpi))}
 }
+
 func (m monitor) physical(r core.LogicalRect) image.Rectangle {
 	// Rounded DIP dimensions can lose a pixel at fractional scale.
 	if r == m.Bounds {

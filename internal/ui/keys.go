@@ -1,9 +1,10 @@
 package ui
 
 import (
+	"runtime"
+
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
-	"runtime"
 )
 
 const isWindows = runtime.GOOS == "windows"
@@ -15,18 +16,21 @@ func PrimaryMod() ui.Modifiers {
 	}
 	return ui.Ctrl
 }
+
 func pinModifier() ui.Modifiers {
 	if isWindows {
 		return ui.Alt
 	}
 	return ui.Ctrl
 }
+
 func platformText(mac, win string) string {
 	if isWindows {
 		return win
 	}
 	return mac
 }
+
 func excludeFromCapture(w *mygo.Window) {
 	if isWindows {
 		w.SetContentProtection(true)

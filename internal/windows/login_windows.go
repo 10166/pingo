@@ -4,8 +4,9 @@ package windows
 
 import (
 	"errors"
-	"golang.org/x/sys/windows/registry"
 	"os"
+
+	"golang.org/x/sys/windows/registry"
 )
 
 const (
@@ -49,6 +50,7 @@ func (loginItem) IsEnabled() (bool, error) {
 	}
 	return len(data) == 0 || data[0]&1 == 0, nil
 }
+
 func (loginItem) SetEnabled(enabled bool) error {
 	if !enabled {
 		return removeLoginValue(runPath)
@@ -68,6 +70,7 @@ func (loginItem) SetEnabled(enabled bool) error {
 	// Clear an earlier Task Manager disable only on explicit opt-in.
 	return removeLoginValue(approvedPath)
 }
+
 func removeLoginValue(path string) error {
 	k, err := registry.OpenKey(registry.CURRENT_USER, path, registry.SET_VALUE)
 	if err == nil {

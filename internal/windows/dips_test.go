@@ -1,9 +1,10 @@
 package windows
 
 import (
-	"github.com/10166/pingo/internal/core"
 	"image"
 	"testing"
+
+	"github.com/10166/pingo/internal/core"
 )
 
 func TestMixedDPI(t *testing.T) {

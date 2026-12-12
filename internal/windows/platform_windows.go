@@ -4,6 +4,7 @@ package windows
 
 import (
 	"context"
+
 	"github.com/10166/pingo/internal/platform"
 )
 

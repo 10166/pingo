@@ -5,10 +5,11 @@ package windows
 import (
 	"context"
 	"fmt"
-	"github.com/10166/pingo/internal/core"
 	"sync"
 	"syscall"
 	"unsafe"
+
+	"github.com/10166/pingo/internal/core"
 )
 
 type desktop struct {
@@ -23,7 +24,7 @@ var enumMonitor = syscall.NewCallback(func(h, dc, bounds uintptr, out *[]monitor
 		flags        uint32
 	}
 	info.size = uint32(unsafe.Sizeof(info))
-	if ok, _, _ := user.NewProc("GetMonitorInfoW").Call(h, uintptr(unsafe.Pointer(&info))); ok == 0 {
+	if ok, _, _ := procGetMonitorInfoW.Call(h, uintptr(unsafe.Pointer(&info))); ok == 0 {
 		return 0
 	}
 	var x, y uint32
@@ -40,7 +41,7 @@ func (d *desktop) RefreshDisplays(ctx context.Context) error {
 	}
 	defer perMonitor()()
 	var ms []monitor
-	if ok, _, err := user.NewProc("EnumDisplayMonitors").Call(0, 0, enumMonitor, uintptr(unsafe.Pointer(&ms))); ok == 0 || len(ms) == 0 {
+	if ok, _, err := procEnumDisplayMonitors.Call(0, 0, enumMonitor, uintptr(unsafe.Pointer(&ms))); ok == 0 || len(ms) == 0 {
 		return fmt.Errorf("EnumDisplayMonitors: %w", err)
 	}
 	layout(ms)
@@ -49,8 +50,15 @@ func (d *desktop) RefreshDisplays(ctx context.Context) error {
 	d.mu.Unlock()
 	return nil
 }
+
 func (d *desktop) Warmup(ctx context.Context) error { return d.RefreshDisplays(ctx) }
-func (d *desktop) snapshot() []monitor              { d.mu.RLock(); defer d.mu.RUnlock(); return d.monitors }
+
+func (d *desktop) snapshot() []monitor {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.monitors
+}
+
 func (d *desktop) Displays() []core.DisplayInfo {
 	ms := d.snapshot()
 	out := make([]core.DisplayInfo, len(ms))
@@ -59,4 +67,10 @@ func (d *desktop) Displays() []core.DisplayInfo {
 	}
 	return out
 }
-func (d *desktop) Close() error { d.mu.Lock(); d.monitors = nil; d.mu.Unlock(); return nil }
+
+func (d *desktop) Close() error {
+	d.mu.Lock()
+	d.monitors = nil
+	d.mu.Unlock()
+	return nil
+}
