@@ -136,7 +136,7 @@ func (st *PrefsState) Touch() {
 // SetTab makes tab the pane the Settings window shows, giving up a shortcut
 // recording. "" is the general pane.
 func (st *PrefsState) SetTab(tab string) {
-	if tab == "" {
+	if tab == "" || isWindows && tab == prefsTabPermissions {
 		tab = prefsTabGeneral
 	}
 	st.ActiveTab = tab
@@ -291,10 +291,8 @@ func (pc *PrefsWindowController) OpenTab(tab string) {
 				})
 			}),
 		})
-		win.OnClose(func(e *mygo.CloseEvent) {
-			e.PreventDefault()
-			pc.Hide()
-		})
+		excludeFromCapture(win)
+		hideOnClose(win, pc.Hide)
 		pc.mu.Lock()
 		pc.win = win
 		pc.mu.Unlock()
@@ -529,7 +527,7 @@ func PrefsView(st *PrefsState, onClose func()) {
 			onClose()
 		}
 	})
-	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
+	ui.Shortcut(PrimaryMod(), ui.KeyW, func() {
 		if onClose != nil {
 			onClose()
 		}
@@ -577,6 +575,9 @@ func PrefsView(st *PrefsState, onClose func()) {
 
 				ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 					for _, item := range navItems {
+						if isWindows && item.id == prefsTabPermissions {
+							continue
+						}
 						it := item
 						prefsSidebarItem(pal, it.id, it.label, it.icon, st, it.badge)
 					}
@@ -725,7 +726,7 @@ func prefsSidebarItem(pal prefsThemePalette, id, label string, icon *ui.SVG, st 
 
 func prefsGeneralPane(st *PrefsState, pal prefsThemePalette) {
 	prefsGroup(pal, "外观", func() {
-		prefsRow(pal, "界面外观", "默认跟随 macOS 系统浅色与深色模式", func() {
+		prefsRow(pal, "界面外观", platformText("默认跟随 macOS 系统浅色与深色模式", "默认跟随 Windows 系统浅色与深色模式"), func() {
 			ui.Segmented(st.AppearanceIndex, "跟随系统", "浅色", "深色").Key("appearance_seg").OnChange(func() {
 				mode := indexToAppearance(st.AppearanceIndex.Get())
 				st.Config.Appearance = mode
@@ -738,7 +739,7 @@ func prefsGeneralPane(st *PrefsState, pal prefsThemePalette) {
 	})
 
 	prefsGroup(pal, "行为", func() {
-		prefsRow(pal, "开机时自动启动", "登录 macOS 后在菜单栏静默待机", func() {
+		prefsRow(pal, "开机时自动启动", platformText("登录 macOS 后在菜单栏静默待机", "登录 Windows 后在系统托盘静默待机"), func() {
 			ui.Switch(st.LaunchAtLogin, "").Key("launch_login").OnChange(func() {
 				st.Config.LaunchAtLogin = st.LaunchAtLogin.Get()
 				if st.Actions.SetLoginItemEnabled != nil {
@@ -1018,7 +1019,7 @@ func prefsUpdatesPane(st *PrefsState, pal prefsThemePalette, icons *prefsIconSet
 							ui.Textf("v%s", ver).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(pal.TextSecondary))
 						})
 					})
-					ui.Text("轻量原生 macOS 截图、矢量标注与悬浮贴图工具").Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+					ui.Text(platformText("轻量原生 macOS 截图、矢量标注与悬浮贴图工具", "轻量原生 Windows 截图、矢量标注与悬浮贴图工具")).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
 				})
 			})
 
@@ -1297,7 +1298,7 @@ func hotkeyRowModern(st *PrefsState, pal prefsThemePalette, label, desc, field s
 				if recording() {
 					return "按下组合键…"
 				}
-				return formatMacKeycap(current())
+				return formatKeycap(current())
 			}).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(func() style.Color {
 				if recording() {
 					return pal.Accent()
@@ -1308,10 +1309,13 @@ func hotkeyRowModern(st *PrefsState, pal prefsThemePalette, label, desc, field s
 	})
 }
 
-func formatMacKeycap(acc string) string {
+func formatKeycap(acc string) string {
 	acc = strings.TrimSpace(acc)
 	if acc == "" {
 		return "未设置"
+	}
+	if isWindows {
+		return strings.ReplaceAll(core.NormalizeHotkeyFor("windows", acc), "Control+", "Ctrl+")
 	}
 	parts := strings.Split(acc, "+")
 	out := make([]string, 0, len(parts))
@@ -1391,7 +1395,7 @@ func previewExportFilename(tmpl string, format core.ExportFormat) string {
 		"{date}", now.Format("2006-01-02"),
 		"{time}", now.Format("15-04-05"),
 		"{timestamp}", now.Format("20060102-150405"),
-		"{app}", "Safari",
+		"{app}", platformText("Safari", "Edge"),
 	)
 	ext := ".png"
 	switch format {
@@ -1514,13 +1518,13 @@ func formatAccelerator(mods ui.Modifiers, key ui.Key) (string, bool) {
 		parts = append(parts, "Control")
 	}
 	if mods&ui.Alt != 0 {
-		parts = append(parts, "Option")
+		parts = append(parts, platformText("Option", "Alt"))
 	}
 	if mods&ui.Shift != 0 {
 		parts = append(parts, "Shift")
 	}
 	if mods&ui.Super != 0 {
-		parts = append(parts, "Command")
+		parts = append(parts, platformText("Command", "Win"))
 	}
 	keyName := uiKeyName(key)
 	if keyName == "" {
@@ -1581,6 +1585,9 @@ func detectBasicHotkeyConflicts(hk core.HotkeyConfig) []string {
 	var out []string
 	for _, e := range entries {
 		norm := strings.ToLower(strings.TrimSpace(e.val))
+		if isWindows {
+			norm = core.NormalizeHotkeyFor("windows", e.val)
+		}
 		if norm == "" {
 			continue
 		}
@@ -1588,6 +1595,12 @@ func detectBasicHotkeyConflicts(hk core.HotkeyConfig) []string {
 			out = append(out, fmt.Sprintf("%s 与 %s 使用了相同快捷键 (%s)", prev, e.name, e.val))
 		} else {
 			seen[norm] = e.name
+		}
+		if isWindows {
+			if core.WindowsShortcutDescription(norm) != "" {
+				out = append(out, fmt.Sprintf("%s (%s) 与 Windows 系统快捷键冲突", e.name, e.val))
+			}
+			continue
 		}
 		switch norm {
 		case "cmd+shift+3", "command+shift+3", "cmd+shift+4", "command+shift+4", "cmd+shift+5", "command+shift+5", "cmd+q", "command+q":

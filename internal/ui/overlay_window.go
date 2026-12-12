@@ -718,12 +718,14 @@ func registerOverlayShortcuts(st *OverlayState) {
 			st.Actions.OnPin(st.Selection, st.annotationItems())
 		}
 	}
-	ui.Shortcut(ui.Ctrl, ui.Key2, pinFn)
-	ui.Shortcut(ui.Ctrl, ui.KeyT, pinFn)
-	ui.Shortcut(ui.Cmd, ui.KeyT, pinFn)
+	ui.Shortcut(pinModifier(), ui.Key2, pinFn)
+	if PrimaryMod() != ui.Ctrl {
+		ui.Shortcut(ui.Ctrl, ui.KeyT, pinFn)
+	}
+	ui.Shortcut(PrimaryMod(), ui.KeyT, pinFn)
 	ui.Shortcut(0, ui.KeyP, pinFn)
 
-	ui.Shortcut(ui.Cmd, ui.KeyS, func() {
+	ui.Shortcut(PrimaryMod(), ui.KeyS, func() {
 		if st.EditingText || !st.HasSelection {
 			return
 		}
@@ -732,14 +734,14 @@ func registerOverlayShortcuts(st *OverlayState) {
 		}
 	})
 
-	ui.Shortcut(ui.Cmd, ui.KeyO, func() {
+	ui.Shortcut(PrimaryMod(), ui.KeyO, func() {
 		if st.EditingText || !st.HasSelection {
 			return
 		}
 		triggerOverlayOCR(st)
 	})
 
-	ui.Shortcut(ui.Cmd, ui.KeyZ, func() {
+	ui.Shortcut(PrimaryMod(), ui.KeyZ, func() {
 		if st.EditingText || st.Doc == nil {
 			return
 		}
@@ -748,7 +750,7 @@ func registerOverlayShortcuts(st *OverlayState) {
 		}
 	})
 
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, func() {
+	ui.Shortcut(PrimaryMod()|ui.Shift, ui.KeyZ, func() {
 		if st.EditingText || st.Doc == nil {
 			return
 		}

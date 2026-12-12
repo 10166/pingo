@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -220,6 +221,7 @@ type ConflictKind string
 
 const (
 	ConflictDuplicatePinGo ConflictKind = "duplicate_pingo"
+	ConflictWindowsSystem  ConflictKind = "windows_system"
 	ConflictMacOSSystem    ConflictKind = "macos_system"
 )
 
@@ -259,76 +261,15 @@ var macOSSystemHotkeys = map[string]string{
 // NormalizeHotkey canonicalizes modifier aliases, ordering, and key casing
 // (e.g. "ctrl + 1" -> "Control+1", "command+shift+4" -> "Shift+Cmd+4").
 func NormalizeHotkey(acc string) string {
-	acc = strings.TrimSpace(acc)
-	if acc == "" {
-		return ""
-	}
-	parts := strings.Split(acc, "+")
-	mods := map[string]bool{}
-	var key string
-
-	for _, raw := range parts {
-		tok := strings.TrimSpace(raw)
-		if tok == "" {
-			continue
-		}
-		switch strings.ToLower(tok) {
-		case "ctrl", "control", "⌃":
-			mods["Control"] = true
-		case "opt", "option", "alt", "⌥":
-			mods["Option"] = true
-		case "shift", "⇧":
-			mods["Shift"] = true
-		case "cmd", "command", "super", "meta", "⌘":
-			mods["Cmd"] = true
-		default:
-			key = normalizeKeyToken(tok)
-		}
-	}
-
-	var ordered []string
-	for _, m := range []string{"Control", "Option", "Shift", "Cmd"} {
-		if mods[m] {
-			ordered = append(ordered, m)
-		}
-	}
-	if key != "" {
-		ordered = append(ordered, key)
-	}
-	return strings.Join(ordered, "+")
-}
-
-func normalizeKeyToken(tok string) string {
-	switch strings.ToLower(tok) {
-	case "space", "spacebar":
-		return "Space"
-	case "tab":
-		return "Tab"
-	case "esc", "escape":
-		return "Esc"
-	case "return", "enter":
-		return "Return"
-	case "delete", "del", "backspace":
-		return "Delete"
-	case "up":
-		return "Up"
-	case "down":
-		return "Down"
-	case "left":
-		return "Left"
-	case "right":
-		return "Right"
-	default:
-		if len(tok) == 1 {
-			return strings.ToUpper(tok)
-		}
-		return strings.ToUpper(tok[:1]) + strings.ToLower(tok[1:])
-	}
+	return core.NormalizeHotkeyFor(runtime.GOOS, acc)
 }
 
 // DetectHotkeyConflicts checks for duplicate PinGo shortcuts and collisions with
-// reserved macOS system shortcuts.
+// reserved system shortcuts.
 func DetectHotkeyConflicts(hk core.HotkeyConfig) []HotkeyConflict {
+	return conflictsFor(runtime.GOOS, hk)
+}
+func conflictsFor(goos string, hk core.HotkeyConfig) []HotkeyConflict {
 	type binding struct {
 		name string
 		raw  string
@@ -346,7 +287,7 @@ func DetectHotkeyConflicts(hk core.HotkeyConfig) []HotkeyConflict {
 	seen := make(map[string]string, len(bindings))
 
 	for _, b := range bindings {
-		norm := NormalizeHotkey(b.raw)
+		norm := core.NormalizeHotkeyFor(goos, b.raw)
 		if norm == "" {
 			continue
 		}
@@ -362,12 +303,18 @@ func DetectHotkeyConflicts(hk core.HotkeyConfig) []HotkeyConflict {
 			seen[norm] = b.name
 		}
 
-		if sysDesc, isSys := macOSSystemHotkeys[norm]; isSys {
+		sysDesc := macOSSystemHotkeys[norm]
+		kind := ConflictMacOSSystem
+		if goos == "windows" {
+			sysDesc = core.WindowsShortcutDescription(norm)
+			kind = ConflictWindowsSystem
+		}
+		if sysDesc != "" {
 			conflicts = append(conflicts, HotkeyConflict{
 				ActionA:    b.name,
 				ActionB:    sysDesc,
 				Normalized: norm,
-				Kind:       ConflictMacOSSystem,
+				Kind:       kind,
 				Message:    fmt.Sprintf("hotkey %s for %s conflicts with %s", norm, b.name, sysDesc),
 			})
 		}

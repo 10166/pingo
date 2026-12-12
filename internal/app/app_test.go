@@ -143,7 +143,7 @@ func TestConfigStore_RoundTripAndDefaultsMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load missing config failed: %v", err)
 	}
-	if def.Hotkeys.Capture != "Control+1" || def.History.MaxEntries != 30 {
+	if def.Hotkeys.Capture != core.DefaultConfig().Hotkeys.Capture || def.History.MaxEntries != 30 {
 		t.Fatalf("unexpected defaults: %+v", def)
 	}
 
@@ -159,7 +159,7 @@ func TestConfigStore_RoundTripAndDefaultsMerge(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load partial config failed: %v", err)
 	}
-	if !merged.LaunchAtLogin || merged.Hotkeys.Capture != "Cmd+Shift+X" || merged.Hotkeys.QuickOCR != "Control+3" || merged.Export.JPEGQuality != 90 {
+	if !merged.LaunchAtLogin || merged.Hotkeys.Capture != "Cmd+Shift+X" || merged.Hotkeys.QuickOCR != core.DefaultConfig().Hotkeys.QuickOCR || merged.Export.JPEGQuality != 90 {
 		t.Fatalf("partial merge failed: %+v", merged)
 	}
 
@@ -209,7 +209,11 @@ func TestDetectHotkeyConflicts(t *testing.T) {
 		TogglePins:        "opt+cmd+space",
 		ClearClickThrough: "Control+Shift+P",
 	}
-	conflicts := DetectHotkeyConflicts(hk)
+	win := conflictsFor("windows", core.HotkeyConfig{Capture: "option+f4", PinClipboard: "Win+shift+s", QuickOCR: "ctrl+j", ScrollCapture: "Control+J"})
+	if len(win) != 3 || win[0].Kind != ConflictDuplicatePinGo || win[1].Kind != ConflictWindowsSystem {
+		t.Fatal(win)
+	}
+	conflicts := conflictsFor("darwin", hk)
 	if len(conflicts) != 4 {
 		t.Fatalf("expected 4 conflicts (1 duplicate + 3 system), got %d: %+v", len(conflicts), conflicts)
 	}

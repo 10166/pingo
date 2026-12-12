@@ -145,13 +145,11 @@ func (hc *HistoryWindowController) Open() {
 				})
 			}),
 		})
+		excludeFromCapture(win)
 		win.OnHide(func() {
 			st.ReleaseThumbnails()
 		})
-		win.OnClose(func(e *mygo.CloseEvent) {
-			e.PreventDefault()
-			hc.Close()
-		})
+		hideOnClose(win, hc.Close)
 		hc.mu.Lock()
 		hc.win = win
 		hc.mu.Unlock()

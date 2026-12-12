@@ -1,6 +1,9 @@
 package core
 
-import "time"
+import (
+	"runtime"
+	"time"
+)
 
 // HotkeyConfig holds user-configurable global accelerator strings.
 type HotkeyConfig struct {
@@ -56,15 +59,22 @@ type Config struct {
 }
 
 // DefaultConfig returns the PRD v1.2 default preferences.
-func DefaultConfig() Config {
+func DefaultConfig() Config { return DefaultConfigFor(runtime.GOOS) }
+
+// DefaultConfigFor keeps existing saved bindings independent of platform defaults.
+func DefaultConfigFor(goos string) Config {
+	mod := "Control"
+	if goos == "windows" {
+		mod = "Alt"
+	}
 	return Config{
 		Hotkeys: HotkeyConfig{
-			Capture:           "Control+1",
-			PinClipboard:      "Control+2",
-			QuickOCR:          "Control+3",
-			ScrollCapture:     "Control+4",
-			TogglePins:        "Control+Shift+H",
-			ClearClickThrough: "Control+Shift+P",
+			Capture:           mod + "+1",
+			PinClipboard:      mod + "+2",
+			QuickOCR:          mod + "+3",
+			ScrollCapture:     mod + "+4",
+			TogglePins:        mod + "+Shift+H",
+			ClearClickThrough: mod + "+Shift+P",
 		},
 		Export: ExportConfig{
 			SaveDir:      "~/Pictures/PinGo",

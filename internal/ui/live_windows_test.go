@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/10166/pingo/internal/core"
+	"github.com/10166/pingo/internal/windows"
 	"github.com/egoist/mygo"
 )
 
@@ -27,6 +28,8 @@ func TestMain(m *testing.M) {
 	if os.Getenv("PINGO_WINDOWS_LIVE") != "1" {
 		os.Exit(m.Run())
 	}
+	// Keep the main loop alive between independent desktop tests.
+	mygo.App.OnWindowAllClosed(func() {})
 	codeCh := make(chan int, 1)
 	mygo.App.WhenReady(func() {
 		go func() {
@@ -95,11 +98,19 @@ func TestLiveWindowsDesktopWindows(t *testing.T) {
 
 	// 1. Overlay: the 1x1 shell, expanded, with a selection, its style popover
 	// and the OCR panel.
-	oc := NewOverlayController(nil, OverlayActions{})
+	plat, err := windows.NewPlatform()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plat.Capturer.Close()
+	oc := NewOverlayController(plat.WindowLevel, OverlayActions{})
 	mygo.RunOnMain(func() { oc.Prewarm(display) })
 	time.Sleep(300 * time.Millisecond)
 	// Hidden, the shell is told to be 1x1; what the platform makes of that is
 	// its own, and logged.
+	if oc.win.IsVisible() {
+		t.Error("prewarmed shell is visible")
+	}
 	t.Logf("prewarmed overlay bounds: %+v", oc.WindowBounds())
 	mygo.RunOnMain(func() {
 		oc.BeginSession(display, nil, nil)
@@ -217,7 +228,7 @@ func TestLiveWindowsDesktopWindows(t *testing.T) {
 		},
 	})
 	mygo.RunOnMain(pc.Open)
-	for _, tab := range []string{prefsTabGeneral, prefsTabHotkeys, prefsTabExport, prefsTabPermissions, prefsTabUpdates} {
+	for _, tab := range []string{prefsTabGeneral, prefsTabHotkeys, prefsTabExport, prefsTabUpdates} {
 		mygo.RunOnMain(func() { pc.State().SetTab(tab) })
 		livePicture(t, outDir, "live_prefs_"+tab, func() *mygo.Window { return pc.win })
 	}

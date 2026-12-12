@@ -185,7 +185,7 @@ func ToolbarView(st *OverlayState, actions OverlayActions) {
 			})
 
 		// Undo / Redo
-		toolbarIconButton("↶", "撤销 (Cmd+Z)", func() bool {
+		toolbarIconButton("↶", platformText("撤销 (Cmd+Z)", "撤销 (Ctrl+Z)"), func() bool {
 			st.ver.Get()
 			return st.Doc == nil || !st.Doc.CanUndo()
 		}, func() {
@@ -193,7 +193,7 @@ func ToolbarView(st *OverlayState, actions OverlayActions) {
 				st.Touch()
 			}
 		})
-		toolbarIconButton("↷", "重做 (Cmd+Shift+Z)", func() bool {
+		toolbarIconButton("↷", platformText("重做 (Cmd+Shift+Z)", "重做 (Ctrl+Shift+Z)"), func() bool {
 			st.ver.Get()
 			return st.Doc == nil || !st.Doc.CanRedo()
 		}, func() {
@@ -206,7 +206,7 @@ func ToolbarView(st *OverlayState, actions OverlayActions) {
 		ui.Box().Style(s.Width(1), s.Height(22), s.NoShrink(true), s.Margin(0, 3, 0, 3), s.Background(ThemeTokens.BorderSubtle))
 
 		// OCR, Scroll, Pin, Save, Cancel, Copy
-		toolbarActionPill("OCR", "识别文字与二维码 (Cmd+O)", nil, func() {
+		toolbarActionPill("OCR", platformText("识别文字与二维码 (Cmd+O)", "识别文字与二维码 (Ctrl+O)"), nil, func() {
 			triggerOverlayOCR(st)
 		})
 		toolbarActionPill("长图", "滚动长截图", nil, func() {
@@ -214,12 +214,12 @@ func ToolbarView(st *OverlayState, actions OverlayActions) {
 				actions.OnStartScroll(st.Selection)
 			}
 		})
-		toolbarActionPill("贴图", "生成悬浮贴图 (⌃2)", nil, func() {
+		toolbarActionPill("贴图", platformText("生成悬浮贴图 (⌃2)", "生成悬浮贴图 (Alt+2)"), nil, func() {
 			if actions.OnPin != nil {
 				actions.OnPin(st.Selection, st.annotationItems())
 			}
 		})
-		toolbarActionPill("保存", "保存文件 (Cmd+S)", nil, func() {
+		toolbarActionPill("保存", platformText("保存文件 (Cmd+S)", "保存文件 (Ctrl+S)"), nil, func() {
 			if actions.OnSave != nil {
 				actions.OnSave(st.Selection, st.annotationItems())
 			}

@@ -191,6 +191,7 @@ func (pm *PinManager) CreatePin(spec core.PinSpec) (*PinItemState, error) {
 			})
 		}),
 	})
+	excludeFromCapture(win)
 	win.SetAlwaysOnTop(true)
 	win.SetVisibleOnAllWorkspaces(true)
 	win.SetHasShadow(spec.HasShadow)
@@ -361,12 +362,12 @@ func PinView(st *PinItemState, actions PinActions, onClose func()) {
 			onClose()
 		}
 	})
-	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
+	ui.Shortcut(PrimaryMod(), ui.KeyW, func() {
 		if onClose != nil {
 			onClose()
 		}
 	})
-	ui.Shortcut(ui.Cmd, ui.KeyO, func() {
+	ui.Shortcut(PrimaryMod(), ui.KeyO, func() {
 		triggerPinOCR(st, actions)
 	})
 	zoomTo := func(scale float64) {
@@ -376,11 +377,11 @@ func PinView(st *PinItemState, actions PinActions, onClose func()) {
 		w, h := winSize()
 		applyCursorCenteredZoom(st, scale, core.LogicalPoint{X: float64(w) / 2, Y: float64(h) / 2})
 	}
-	ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { zoomTo(st.Spec.Scale * 1.08) })
-	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { zoomTo(st.Spec.Scale * 1.08) })
-	ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { zoomTo(st.Spec.Scale / 1.08) })
-	ui.Shortcut(ui.Cmd, ui.Key0, func() { zoomTo(1.0) })
-	ui.Shortcut(ui.Cmd, ui.KeyC, func() {
+	ui.Shortcut(PrimaryMod(), ui.KeyEqual, func() { zoomTo(st.Spec.Scale * 1.08) })
+	ui.Shortcut(PrimaryMod()|ui.Shift, ui.KeyEqual, func() { zoomTo(st.Spec.Scale * 1.08) })
+	ui.Shortcut(PrimaryMod(), ui.KeyMinus, func() { zoomTo(st.Spec.Scale / 1.08) })
+	ui.Shortcut(PrimaryMod(), ui.Key0, func() { zoomTo(1.0) })
+	ui.Shortcut(PrimaryMod(), ui.KeyC, func() {
 		if st.OCRActive && st.OCRSelectedText != "" {
 			copyOCRText(st.OCRSelectedText, "已复制贴图文字")
 			return
@@ -849,11 +850,11 @@ func buildPinContextMenu(m *ui.Menu, st *PinItemState, actions PinActions, onClo
 	if st.OCRActive {
 		ocrLabel = "退出划词模式"
 	}
-	m.Item(ocrLabel).Shortcut(ui.Cmd, ui.KeyO).OnClick(func() {
+	m.Item(ocrLabel).Shortcut(PrimaryMod(), ui.KeyO).OnClick(func() {
 		triggerPinOCR(st, actions)
 	})
 	if st.OCRActive && st.OCRSelectedText != "" {
-		m.Item("复制选中文字").Shortcut(ui.Cmd, ui.KeyC).OnClick(func() {
+		m.Item("复制选中文字").Shortcut(PrimaryMod(), ui.KeyC).OnClick(func() {
 			if win != nil {
 				win.WriteClipboard(st.OCRSelectedText)
 			}
@@ -873,7 +874,7 @@ func buildPinContextMenu(m *ui.Menu, st *PinItemState, actions PinActions, onClo
 			actions.OnStateChange(st.Spec)
 		}
 	})
-	m.Item("重置缩放 (100%)").Shortcut(ui.Cmd, ui.Key0).OnClick(func() {
+	m.Item("重置缩放 (100%)").Shortcut(PrimaryMod(), ui.Key0).OnClick(func() {
 		applyCursorCenteredZoom(st, 1.0, core.LogicalPoint{})
 		st.ShowBadge = false
 		st.Touch()
@@ -911,7 +912,7 @@ func buildPinContextMenu(m *ui.Menu, st *PinItemState, actions PinActions, onClo
 		}
 	})
 	m.Separator()
-	m.Item("关闭贴图").Danger().Shortcut(ui.Cmd, ui.KeyW).OnClick(func() {
+	m.Item("关闭贴图").Danger().Shortcut(PrimaryMod(), ui.KeyW).OnClick(func() {
 		if onClose != nil {
 			onClose()
 		}

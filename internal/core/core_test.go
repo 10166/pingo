@@ -76,7 +76,11 @@ func TestCapturedFrameReleaseIdempotent(t *testing.T) {
 }
 
 func TestDefaultConfig(t *testing.T) {
-	cfg := DefaultConfig()
+	win := DefaultConfigFor("windows").Hotkeys
+	if win != (HotkeyConfig{Capture: "Alt+1", PinClipboard: "Alt+2", QuickOCR: "Alt+3", ScrollCapture: "Alt+4", TogglePins: "Alt+Shift+H", ClearClickThrough: "Alt+Shift+P"}) {
+		t.Fatal(win)
+	}
+	cfg := DefaultConfigFor("darwin")
 	if cfg.Hotkeys.Capture != "Control+1" {
 		t.Fatalf("unexpected default capture hotkey: %s", cfg.Hotkeys.Capture)
 	}

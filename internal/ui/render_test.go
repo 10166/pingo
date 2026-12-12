@@ -849,9 +849,9 @@ func TestOverlayControl2PinOCRPanelAndSnap(t *testing.T) {
 	st.HasSelection = true
 	st.Touch()
 	tester.Frame()
-	tester.Key(ui.Ctrl, ui.Key2)
+	tester.Key(pinModifier(), ui.Key2)
 	if pinCount != 1 {
-		t.Fatalf("expected Control+2 to trigger OnPin once, got %d", pinCount)
+		t.Fatalf("expected pin shortcut to trigger OnPin once, got %d", pinCount)
 	}
 
 	// 3. Click OCR button and verify OCR result panel renders, has valid OCRPanelRect, and closes on Esc.
@@ -1174,6 +1174,9 @@ func TestPrefsWindowLightDarkAndUpdates(t *testing.T) {
 		{"权限", prefsTabPermissions},
 		{"更新与关于", prefsTabUpdates},
 	} {
+		if isWindows && tab.id == prefsTabPermissions {
+			continue
+		}
 		if err := tester.Click(tab.label); err != nil {
 			t.Fatalf("Click tab %q failed: %v", tab.label, err)
 		}
