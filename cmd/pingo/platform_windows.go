@@ -3,6 +3,8 @@
 package main
 
 import (
+	_ "embed"
+
 	"github.com/10166/pingo/internal/platform"
 	"github.com/10166/pingo/internal/windows"
 )
@@ -14,9 +16,12 @@ func newPlatform() (*platform.Platform, error) {
 // configurePlatformApp is a no-op: Windows has no Dock or activation policy.
 func configurePlatformApp() {}
 
+//go:embed tray_windows.png
+var trayWindowsPNG []byte
+
 // trayIcon returns the tray image. Windows does not recolor template images.
 func trayIcon() (png []byte, isTemplate bool) {
-	return trayTemplatePNG, false
+	return trayWindowsPNG, false
 }
 
 // supportsAppMenu reports whether the desktop has an application-wide menu bar.

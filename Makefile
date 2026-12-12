@@ -19,7 +19,12 @@ GOOS_TARGET ?= $(shell $(GO) env GOOS)
 GOARCH_TARGET ?= $(shell $(GO) env GOARCH)
 VERSION ?= 1.1.0
 BINARY := dist/pingo
-PROD_LDFLAGS := -s -w -X github.com/egoist/mygo.production=1 -X main.appVersion=$(VERSION)
+LDFLAGS := -s -w -X main.appVersion=$(VERSION)
+ifeq ($(GOOS_TARGET),windows)
+BINARY := dist/pingo.exe
+LDFLAGS += -H=windowsgui
+endif
+PROD_LDFLAGS := $(LDFLAGS) -X github.com/egoist/mygo.production=1
 
 .PHONY: all build build-prod vet mygo-vet test bench check-constraints otool-check dmg verify clean
 
@@ -27,7 +32,7 @@ all: verify
 
 build:
 	@mkdir -p dist
-	CGO_ENABLED=0 GOOS=$(GOOS_TARGET) GOARCH=$(GOARCH_TARGET) $(GO) build -trimpath -ldflags="-s -w -X main.appVersion=$(VERSION)" -o $(BINARY) ./cmd/pingo
+	CGO_ENABLED=0 GOOS=$(GOOS_TARGET) GOARCH=$(GOARCH_TARGET) $(GO) build -trimpath -ldflags="$(LDFLAGS)" -o $(BINARY) ./cmd/pingo
 
 build-prod:
 	@mkdir -p dist
