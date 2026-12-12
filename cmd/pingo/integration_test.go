@@ -254,9 +254,10 @@ func TestEndToEndControllerPipelineAnd50CycleRelease(t *testing.T) {
 	}
 	ctrl.dismissToIdle()
 
-	// Verify Control+2 context-aware pin shortcut and redesigned tray menu structure.
-	if ctrl.cfg.Hotkeys.PinClipboard != "Control+2" {
-		t.Fatalf("expected default PinClipboard hotkey Control+2, got %q", ctrl.cfg.Hotkeys.PinClipboard)
+	// Verify the context-aware pin shortcut and redesigned tray menu structure.
+	wantPin := core.DefaultConfig().Hotkeys.PinClipboard
+	if ctrl.cfg.Hotkeys.PinClipboard != wantPin {
+		t.Fatalf("expected default PinClipboard hotkey %q, got %q", wantPin, ctrl.cfg.Hotkeys.PinClipboard)
 	}
 	// When overlay is active with selection, handlePinShortcut should pin selection instead of clipboard.
 	dispPin := ctrl.primaryLogicalDisplay()
@@ -283,13 +284,13 @@ func TestEndToEndControllerPipelineAnd50CycleRelease(t *testing.T) {
 	}
 	var foundPin bool
 	for _, it := range items {
-		if strings.Contains(it.Label, "(Control+") || strings.Contains(it.Label, "(Cmd") {
+		if strings.Contains(it.Label, "(Alt+") || strings.Contains(it.Label, "(Control+") || strings.Contains(it.Label, "(Cmd") {
 			t.Fatalf("tray menu item label must not inline hotkey parentheses: %q", it.Label)
 		}
 		if it.ID == "pin" {
 			foundPin = true
-			if it.Accelerator != "Control+2" {
-				t.Fatalf("expected tray pin accelerator Control+2, got %q", it.Accelerator)
+			if it.Accelerator != wantPin {
+				t.Fatalf("expected tray pin accelerator %q, got %q", wantPin, it.Accelerator)
 			}
 			if it.Icon == nil {
 				t.Fatal("expected tray pin item to have template icon")

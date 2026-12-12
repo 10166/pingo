@@ -1087,6 +1087,33 @@ func TestPinContextMenuViaTester(t *testing.T) {
 	assertCleanGraph(t, tester)
 }
 
+func TestPrefsShortcutRecording(t *testing.T) {
+	st := NewPrefsState(PrefsActions{})
+	st.ActiveTab = prefsTabHotkeys
+	tester := ui.NewTester(func() { PrefsView(st, nil) }, 740, 540)
+	tester.Frame()
+	initial := st.Config.Hotkeys.Capture
+	start := func() {
+		if err := tester.Click(formatKeycap(initial)); err != nil {
+			t.Fatal(err)
+		}
+		if st.RecordingField != "capture" {
+			t.Fatal("keycap did not start recording")
+		}
+	}
+	start()
+	tester.Key(0, ui.KeyEscape)
+	if st.RecordingField != "" || st.Config.Hotkeys.Capture != initial {
+		t.Fatal("escape did not cancel")
+	}
+	start()
+	tester.Key(ui.Alt|ui.Shift, ui.KeyJ)
+	if st.RecordingField != "" || st.Config.Hotkeys.Capture != platformText("Option+Shift+J", "Alt+Shift+J") {
+		t.Fatalf("recorded %q", st.Config.Hotkeys.Capture)
+	}
+	assertCleanGraph(t, tester)
+}
+
 func TestPrefsWindowLightDarkAndUpdates(t *testing.T) {
 	var savedCount int
 	var lastSaved core.Config
