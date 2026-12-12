@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -142,7 +143,9 @@ func TestUpdateCheckerGitHubResponses(t *testing.T) {
 	if !info.HasUpdate || info.LatestVersion != "1.1.0" || info.TagName != "v1.1.0" {
 		t.Fatalf("unexpected update info: %+v", info)
 	}
-	if info.DownloadURL != "https://example.com/arm64.dmg" || info.AssetName != "PinGo-v1.1.0-arm64.dmg" {
+	// The asset is the one of the architecture the check runs on.
+	wantName := "PinGo-v1.1.0-" + runtime.GOARCH + ".dmg"
+	if info.DownloadURL != "https://example.com/"+runtime.GOARCH+".dmg" || info.AssetName != wantName {
 		t.Fatalf("unexpected selected asset: name=%q url=%q", info.AssetName, info.DownloadURL)
 	}
 
