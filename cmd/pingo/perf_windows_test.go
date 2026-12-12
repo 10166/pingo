@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"image"
+	"image/color"
 	"image/draw"
 	"os"
 	"runtime"
@@ -18,6 +19,9 @@ import (
 	"github.com/10166/pingo/internal/core"
 	"github.com/10166/pingo/internal/ui"
 	"github.com/egoist/mygo"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/basicfont"
+	"golang.org/x/image/math/fixed"
 )
 
 func workingMiB(t *testing.T) float64 {
@@ -32,6 +36,23 @@ func workingMiB(t *testing.T) float64 {
 	if ok == 0 {
 		t.Fatal(err)
 	}
+	var stats runtime.MemStats
+	runtime.ReadMemStats(&stats)
+	// Each PSAPI_WORKING_SET_BLOCK describes one resident 4 KiB page.
+	pages := make([]uintptr, m.working/4096+4096)
+	ok, _, err = syscall.NewLazyDLL("kernel32.dll").NewProc("K32QueryWorkingSet").Call(^uintptr(0), uintptr(unsafe.Pointer(&pages[0])), uintptr(len(pages))*unsafe.Sizeof(pages[0]))
+	if ok == 0 {
+		t.Fatal(err)
+	}
+	var private, shareable int
+	for _, page := range pages[1 : 1+pages[0]] {
+		if page&(1<<8) == 0 {
+			private++
+		} else {
+			shareable++
+		}
+	}
+	t.Logf("private %.1f shareable %.1f Go heap %.1f Go resident estimate %.1f MiB", float64(private)/256, float64(shareable)/256, float64(stats.HeapAlloc)/(1<<20), float64(stats.Sys-stats.HeapReleased)/(1<<20))
 	return float64(m.working) / (1 << 20)
 }
 
@@ -52,6 +73,7 @@ func TestWindowsPerf(t *testing.T) {
 	t.Logf("before shell %.1f MiB", workingMiB(t))
 	mygo.RunOnMain(func() { c.overlayCtrl.Prewarm(c.primaryLogicalDisplay()) })
 	time.Sleep(2 * time.Second)
+	t.Logf("window only %.1f", workingMiB(t))
 	if err := p.Capturer.Warmup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -118,6 +140,15 @@ func TestWindowsPerf(t *testing.T) {
 	mygo.RunOnMain(func() {
 		img := image.NewNRGBA(image.Rect(0, 0, 1920, 1080))
 		draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
+		if os.Getenv("PINGO_PIN_TEXT") == "1" {
+			drawer := font.Drawer{Dst: img, Src: image.Black, Face: basicfont.Face7x13}
+			for i := range 48 {
+				y := i * 22
+				draw.Draw(img, image.Rect(40, y, 140+i*29, y+16), image.NewUniform(color.NRGBA{R: 64, G: byte(120 + i), B: 221, A: 255}), image.Point{}, draw.Src)
+				drawer.Dot = fixed.P(155+i*29, y+13)
+				drawer.DrawString("PinGo   1080p: text and bars")
+			}
+		}
 		scale := c.primaryLogicalDisplay().Scale
 		_, err := c.pinMgr.CreatePin(core.PinSpec{ID: "perf", ContentType: core.PinImage, Image: img, Scale: 1, Opacity: 1, HasShadow: true, ScreenRect: core.LogicalRect{X: 80, Y: 80, W: 1920 / scale, H: 1080 / scale}})
 		if err != nil {
