@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -827,7 +828,7 @@ func (c *AppController) handleOverlaySave(rect core.LogicalRect, _ []core.Annota
 }
 
 func (c *AppController) handleOverlayPin(rect core.LogicalRect, _ []core.AnnotationItem) {
-	img, disp, _, err := c.ensureCompositedSelection(rect)
+	img, disp, appName, err := c.ensureCompositedSelection(rect)
 	if err != nil {
 		c.showToast("创建贴图失败", err.Error(), "error")
 		return
@@ -846,6 +847,10 @@ func (c *AppController) handleOverlayPin(rect core.LogicalRect, _ []core.Annotat
 	c.dismissToPin()
 	if _, err := c.pinMgr.CreatePin(spec); err != nil {
 		c.showToast("贴图窗口创建失败", err.Error(), "error")
+		return
+	}
+	if runtime.GOOS == "windows" {
+		c.recordHistoryAsync(img, appName)
 	}
 }
 
