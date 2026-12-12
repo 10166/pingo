@@ -3,3 +3,5 @@
 package ui
 
 func alignPinPixels(*PinItemState) {}
+
+func compactPin(*PinItemState) {}

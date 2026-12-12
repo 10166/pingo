@@ -3,6 +3,7 @@
 package ui
 
 import (
+	"bytes"
 	"context"
 	"image"
 	"image/color"
@@ -150,7 +151,7 @@ func TestLiveWindowsPinPixels(t *testing.T) {
 	screen := mygo.Screen.PrimaryDisplay()
 	scale := screen.ScaleFactor
 	pm := NewPinManager(PinActions{})
-	for _, width := range []int{360, 361, 362, 363} {
+	for _, width := range []int{360, 361, 362, 363, 1200} {
 		height := width - 120
 		img := image.NewNRGBA(image.Rect(0, 0, width, height))
 		for y := range height {
@@ -171,6 +172,19 @@ func TestLiveWindowsPinPixels(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(350 * time.Millisecond)
+		if width == 1200 {
+			mygo.RunOnMain(func() {
+				if st.restoreImage == nil || st.Spec.Image != nil {
+					t.Error("large pin not compacted")
+				}
+				restored := st.imageSpec().Image
+				if restored == nil || !bytes.Equal(restored.Pix, img.Pix) {
+					t.Error("pin pixels changed after compaction")
+				}
+				st.Touch()
+			})
+			time.Sleep(100 * time.Millisecond)
+		}
 		t.Logf("input %dx%d, scale %v, window %+v, client %+v", width, height, scale, st.win.Bounds(), st.win.ContentBounds())
 		f, err := p.Capturer.CaptureRect(context.Background(), core.DisplayID(screen.ID), r)
 		mygo.RunOnMain(pm.CloseAll)
@@ -284,5 +298,22 @@ func TestWindowsDragFrames(t *testing.T) {
 		t.Logf("%v: 240 frame intervals in %v, %.1f Hz", size, dt, 240/dt.Seconds())
 	case <-time.After(25 * time.Second):
 		t.Fatal("frame timeout")
+	}
+}
+
+func TestPackedPinPreservesAlpha(t *testing.T) {
+	src := image.NewNRGBA(image.Rect(0, 0, 256, 128))
+	for y := range 128 {
+		for x := range 256 {
+			src.SetNRGBA(x, y, color.NRGBA{R: 199, G: 30, B: 5, A: byte(x)})
+		}
+	}
+	data, bmp := packPin(src)
+	if bmp == nil {
+		t.Fatal("pack failed")
+	}
+	got := unpackPin(data)
+	if got == nil || !bytes.Equal(src.Pix, got.Pix) {
+		t.Fatal("lossy alpha or color")
 	}
 }

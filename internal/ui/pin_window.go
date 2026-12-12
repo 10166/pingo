@@ -16,16 +16,17 @@ import (
 
 // PinItemState holds runtime UI & GPU state for a single floating Pixel Pin window.
 type PinItemState struct {
-	Spec       core.PinSpec
-	BaseSize   core.LogicalSize
-	Bitmap     *ui.Bitmap
-	win        *mygo.Window
-	ShowBadge  bool
-	BadgeText  string
-	BadgeSeq   uint64
-	Dragging   bool
-	DragStartX float64
-	DragStartY float64
+	Spec         core.PinSpec
+	restoreImage func() *image.NRGBA
+	BaseSize     core.LogicalSize
+	Bitmap       *ui.Bitmap
+	win          *mygo.Window
+	ShowBadge    bool
+	BadgeText    string
+	BadgeSeq     uint64
+	Dragging     bool
+	DragStartX   float64
+	DragStartY   float64
 
 	// On-demand In-Pin Live Text OCR state (never pre-run on creation).
 	OCRResult       *core.OCRResult
@@ -79,6 +80,7 @@ func (st *PinItemState) Release() {
 		st.Bitmap = nil
 	}
 	st.Spec.Image = nil
+	st.restoreImage = nil
 	st.OCRResult = nil
 	st.OCRHighlights = nil
 }
@@ -201,8 +203,9 @@ func (pm *PinManager) CreatePin(spec core.PinSpec) (*PinItemState, error) {
 	win.SetOpacity(spec.Opacity)
 	win.SetIgnoreMouseEvents(spec.ClickThrough)
 
+	id := spec.ID
 	win.OnClosed(func() {
-		pm.ClosePin(spec.ID)
+		pm.ClosePin(id)
 	})
 
 	st.win = win
@@ -321,6 +324,7 @@ func PinView(st *PinItemState, actions PinActions, onClose func()) {
 		return
 	}
 	st.uiCtx = c
+	compactPin(st)
 	c.Root().Style(s.Background(s.Transparent))
 
 	// The pin's size is the window's, which zoom and collapsing set.
@@ -391,7 +395,7 @@ func PinView(st *PinItemState, actions PinActions, onClose func()) {
 			return
 		}
 		if actions.OnCopyImage != nil {
-			actions.OnCopyImage(st.Spec)
+			actions.OnCopyImage(st.imageSpec())
 			c.Toast("已复制贴图图像")
 		}
 	})
@@ -762,6 +766,7 @@ func triggerPinOCR(st *PinItemState, actions PinActions) {
 	st.OCRSeq++
 	seq := st.OCRSeq
 	spec := st.Spec
+	restore := st.restoreImage
 
 	applyResult := func(res *core.OCRResult, err error) {
 		if st.OCRSeq != seq {
@@ -789,6 +794,9 @@ func triggerPinOCR(st *PinItemState, actions PinActions) {
 		st.OCRLoading = true
 		st.Touch()
 		go func() {
+			if restore != nil {
+				spec.Image = restore()
+			}
 			res, err := actions.OnOCR(spec)
 			win.Post(func() {
 				applyResult(res, err)
@@ -842,12 +850,12 @@ func buildPinContextMenu(m *ui.Menu, st *PinItemState, actions PinActions, onClo
 	win := st.uiCtx
 	m.Item("复制图像").OnClick(func() {
 		if actions.OnCopyImage != nil {
-			actions.OnCopyImage(st.Spec)
+			actions.OnCopyImage(st.imageSpec())
 		}
 	})
 	m.Item("另存为...").OnClick(func() {
 		if actions.OnSaveImage != nil {
-			actions.OnSaveImage(st.Spec)
+			actions.OnSaveImage(st.imageSpec())
 		}
 	})
 	m.Separator()
@@ -914,7 +922,7 @@ func buildPinContextMenu(m *ui.Menu, st *PinItemState, actions PinActions, onClo
 	})
 	m.Item("二次标注").OnClick(func() {
 		if actions.OnReannotate != nil {
-			actions.OnReannotate(st.Spec)
+			actions.OnReannotate(st.imageSpec())
 		}
 	})
 	m.Separator()
@@ -923,6 +931,14 @@ func buildPinContextMenu(m *ui.Menu, st *PinItemState, actions PinActions, onClo
 			onClose()
 		}
 	})
+}
+
+func (st *PinItemState) imageSpec() core.PinSpec {
+	spec := st.Spec
+	if st.restoreImage != nil {
+		spec.Image = st.restoreImage()
+	}
+	return spec
 }
 
 // For opaque pixels, straight and premultiplied RGBA are identical.
