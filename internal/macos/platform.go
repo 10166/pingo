@@ -2,9 +2,11 @@
 
 package macos
 
+import "github.com/10166/pingo/internal/platform"
+
 // NewPlatform initializes all real macOS 14+ pure-Go bridges (ScreenCaptureKit, Metal,
 // CoreGraphics/AXUIElement, Vision OCR, AppKit WindowLevel, and SMAppService).
-func NewPlatform() (*Platform, error) {
+func NewPlatform() (*platform.Platform, error) {
 	if err := initRuntime(); err != nil {
 		return nil, err
 	}
@@ -33,7 +35,7 @@ func NewPlatform() (*Platform, error) {
 		return nil, err
 	}
 
-	return &Platform{
+	return &platform.Platform{
 		Capturer:    capturer,
 		Metal:       metal,
 		Inspector:   inspector,

@@ -27,6 +27,12 @@ type ScreenCapturer interface {
 	Close() error
 }
 
+// PixelMaterializer copies a frame's pixels into CPU memory for platforms that keep
+// them GPU/IOSurface-backed until first use. frame.Pixels is populated on success.
+type PixelMaterializer interface {
+	MaterializePixels(frame *CapturedFrame) ([]byte, error)
+}
+
 // MetalBridge binds IOSurface pixel buffers into Metal textures with zero CPU copy.
 type MetalBridge interface {
 	BindIOSurfaceTexture(ioSurface uintptr, width, height int, format PixelFormat) (uintptr, error)

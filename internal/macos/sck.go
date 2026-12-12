@@ -688,6 +688,13 @@ func MaterializePixels(frame *core.CapturedFrame) ([]byte, error) {
 	return frame.Pixels, nil
 }
 
+// MaterializePixels copies BGRA8 pixel bytes from a CapturedFrame's SampleBuffer
+// when CPU pixel access is needed (cropping, saving, OCR, magnifier).
+// If frame.Pixels is already populated, it returns it directly.
+func (c *SCKCapturer) MaterializePixels(frame *core.CapturedFrame) ([]byte, error) {
+	return MaterializePixels(frame)
+}
+
 // FrameToNRGBA converts a CapturedFrame into an independent *image.NRGBA copy.
 func FrameToNRGBA(frame *core.CapturedFrame) (*image.NRGBA, error) {
 	if frame == nil {
@@ -697,45 +704,7 @@ func FrameToNRGBA(frame *core.CapturedFrame) (*image.NRGBA, error) {
 	if err != nil {
 		return nil, err
 	}
-	return PixelsToNRGBA(pix, frame.Width, frame.Height, frame.BytesPerRow, frame.Format)
-}
-
-// PixelsToNRGBA converts raw BGRA8 or RGBA8 bytes (with optional row padding) into *image.NRGBA.
-func PixelsToNRGBA(pix []byte, width, height, bytesPerRow int, format core.PixelFormat) (*image.NRGBA, error) {
-	if width <= 0 || height <= 0 {
-		return nil, fmt.Errorf("macos: invalid frame dimensions %dx%d", width, height)
-	}
-	minStride := width * 4
-	if bytesPerRow < minStride {
-		bytesPerRow = minStride
-	}
-	needed := (height-1)*bytesPerRow + minStride
-	if len(pix) < needed {
-		return nil, fmt.Errorf("macos: pixel buffer too small (%d < %d)", len(pix), needed)
-	}
-
-	out := image.NewNRGBA(image.Rect(0, 0, width, height))
-	if format == core.PixelFormatRGBA8 {
-		for y := 0; y < height; y++ {
-			srcRow := pix[y*bytesPerRow : y*bytesPerRow+minStride]
-			dstRow := out.Pix[y*out.Stride : y*out.Stride+minStride]
-			copy(dstRow, srcRow)
-		}
-		return out, nil
-	}
-
-	// BGRA8 -> RGBA8 (straight alpha; ScreenCaptureKit 32BGRA screen buffers are opaque/straight).
-	for y := 0; y < height; y++ {
-		srcRow := pix[y*bytesPerRow : y*bytesPerRow+minStride]
-		dstRow := out.Pix[y*out.Stride : y*out.Stride+minStride]
-		for x := 0; x < minStride; x += 4 {
-			dstRow[x+0] = srcRow[x+2] // R
-			dstRow[x+1] = srcRow[x+1] // G
-			dstRow[x+2] = srcRow[x+0] // B
-			dstRow[x+3] = srcRow[x+3] // A
-		}
-	}
-	return out, nil
+	return core.PixelsToNRGBA(pix, frame.Width, frame.Height, frame.BytesPerRow, frame.Format)
 }
 
 func copyPixelBufferBGRA(pb uintptr, width, height, bytesPerRow int) ([]byte, error) {

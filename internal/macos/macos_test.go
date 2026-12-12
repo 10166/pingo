@@ -5,7 +5,6 @@ package macos
 import (
 	"context"
 	"image"
-	"image/color"
 	"math"
 	"sync/atomic"
 	"testing"
@@ -23,14 +22,10 @@ var (
 	_ core.OCREngine         = (*VisionOCR)(nil)
 	_ core.WindowLevelBridge = (*AppKitWindowBridge)(nil)
 	_ core.LoginItemManager  = (*SMAppServiceLoginItem)(nil)
+	_ core.PixelMaterializer = (*SCKCapturer)(nil)
 )
 
-func TestNewPlatformAndStubPlatform(t *testing.T) {
-	stub := NewStubPlatform()
-	if stub == nil || stub.Capturer == nil || stub.Metal == nil || stub.Inspector == nil || stub.OCR == nil || stub.WindowLevel == nil || stub.LoginItem == nil {
-		t.Fatal("NewStubPlatform returned incomplete Platform")
-	}
-
+func TestNewPlatform(t *testing.T) {
 	p, err := NewPlatform()
 	if err != nil {
 		t.Fatalf("NewPlatform failed: %v", err)
@@ -206,26 +201,6 @@ func TestAutoreleasePoolAndBlockCopyRelease(t *testing.T) {
 				t.Fatalf("block not invoked: got %d, want 42", invoked)
 			}
 		})
-	}
-}
-
-func TestPixelsToNRGBA(t *testing.T) {
-	// 2x2 BGRA8 with 4-byte row padding (stride = 12 bytes instead of 8).
-	bgra := []byte{
-		10, 20, 30, 255, 40, 50, 60, 200, 0, 0, 0, 0,
-		70, 80, 90, 255, 100, 110, 120, 128, 0, 0, 0, 0,
-	}
-	img, err := PixelsToNRGBA(bgra, 2, 2, 12, core.PixelFormatBGRA8)
-	if err != nil {
-		t.Fatalf("PixelsToNRGBA failed: %v", err)
-	}
-	c00 := img.NRGBAAt(0, 0)
-	if c00 != (color.NRGBA{R: 30, G: 20, B: 10, A: 255}) {
-		t.Fatalf("pixel (0,0) = %+v, want {30 20 10 255}", c00)
-	}
-	c11 := img.NRGBAAt(1, 1)
-	if c11 != (color.NRGBA{R: 120, G: 110, B: 100, A: 128}) {
-		t.Fatalf("pixel (1,1) = %+v, want {120 110 100 128}", c11)
 	}
 }
 

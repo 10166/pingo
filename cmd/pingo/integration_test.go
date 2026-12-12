@@ -20,8 +20,8 @@ import (
 	"github.com/10166/pingo/internal/app"
 	"github.com/10166/pingo/internal/capture"
 	"github.com/10166/pingo/internal/core"
-	"github.com/10166/pingo/internal/macos"
 	"github.com/10166/pingo/internal/ocr"
+	"github.com/10166/pingo/internal/platform"
 	"github.com/10166/pingo/internal/stitch"
 	"golang.org/x/image/webp"
 )
@@ -117,7 +117,7 @@ func TestEndToEndControllerPipelineAnd50CycleRelease(t *testing.T) {
 		t.Fatalf("history store: %v", err)
 	}
 
-	plat := macos.NewStubPlatform()
+	plat := platform.NewStub()
 	clip := &memClipboard{}
 	ctrl := NewAppController(plat, cfgStore, histStore, clip)
 
@@ -366,7 +366,7 @@ func TestAppControllerUpdateThrottlingAndAppearance(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ctrl := NewAppController(macos.NewStubPlatform(), cfgStore, nil, &memClipboard{})
+	ctrl := NewAppController(platform.NewStub(), cfgStore, nil, &memClipboard{})
 	ctrl.updater.APIBaseURL = srv.URL
 
 	// 1. First auto-check runs (LastCheckedAt is zero) and persists LastCheckedAt.

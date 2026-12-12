@@ -1,4 +1,4 @@
-package macos
+package platform
 
 import (
 	"context"
@@ -7,29 +7,7 @@ import (
 	"github.com/10166/pingo/internal/core"
 )
 
-// Platform bundles all macOS 14+ native bridges owned by Agent A.
-type Platform struct {
-	Capturer    core.ScreenCapturer
-	Metal       core.MetalBridge
-	Inspector   core.WindowInspector
-	OCR         core.OCREngine
-	WindowLevel core.WindowLevelBridge
-	LoginItem   core.LoginItemManager
-}
-
-// NewStubPlatform returns placeholder bridges so the workspace compiles before Wave 1 completes.
-// Agent A will replace this with NewPlatform() wired to ScreenCaptureKit, Metal, Vision, CG/AX, and SMAppService.
-func NewStubPlatform() *Platform {
-	return &Platform{
-		Capturer:    stubCapturer{},
-		Metal:       stubMetal{},
-		Inspector:   stubInspector{},
-		OCR:         stubOCR{},
-		WindowLevel: stubWindowLevel{},
-		LoginItem:   stubLoginItem{},
-	}
-}
-
+// stubCapturer reports core.ErrNotImplemented for every capture operation.
 type stubCapturer struct{}
 
 func (stubCapturer) Warmup(context.Context) error          { return core.ErrNotImplemented }

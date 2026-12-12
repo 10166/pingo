@@ -6,10 +6,11 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 
 	"github.com/10166/pingo/internal/app"
 	"github.com/10166/pingo/internal/core"
-	"github.com/10166/pingo/internal/macos"
+	"github.com/10166/pingo/internal/platform"
 	"github.com/egoist/mygo"
 )
 
@@ -24,10 +25,10 @@ func main() {
 		return
 	}
 
-	platform, err := macos.NewPlatform()
+	plat, err := newPlatform()
 	if err != nil {
-		log.Printf("pingo: macos platform init warning (%v), falling back to stub", err)
-		platform = macos.NewStubPlatform()
+		log.Printf("pingo: platform init warning (%v), falling back to stub", err)
+		plat = platform.NewStub()
 	}
 
 	cfgStore, err := app.NewDefaultConfigStore()
@@ -47,13 +48,12 @@ func main() {
 		log.Printf("pingo: history store warning: %v", err)
 	}
 
-	ctrl := NewAppController(platform, cfgStore, historyStore, mygoClipboard{})
+	ctrl := NewAppController(plat, cfgStore, historyStore, mygoClipboard{})
 
 	// Apply initial appearance (defaults to system Light/Dark) before creating windows.
 	applyThemeSource(cfg.Appearance)
 
-	// Run purely as a macOS menu-bar accessory app with zero Dock icon.
-	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+	configurePlatformApp()
 
 	mygo.App.WhenReady(func() {
 		ctrl.Start()
@@ -68,11 +68,19 @@ func main() {
 	}
 }
 
+// defaultHistoryDir returns the per-user config location of the screenshot history.
 func defaultHistoryDir() string {
 	base, err := os.UserConfigDir()
 	if err != nil || base == "" {
 		home, _ := os.UserHomeDir()
-		base = filepath.Join(home, "Library", "Application Support")
+		switch runtime.GOOS {
+		case "windows":
+			base = filepath.Join(home, "AppData", "Roaming")
+		case "darwin":
+			base = filepath.Join(home, "Library", "Application Support")
+		default:
+			base = filepath.Join(home, ".config")
+		}
 	}
 	return filepath.Join(base, "PinGo", "history")
 }

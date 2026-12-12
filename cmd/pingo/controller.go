@@ -19,8 +19,8 @@ import (
 	"github.com/10166/pingo/internal/app"
 	"github.com/10166/pingo/internal/capture"
 	"github.com/10166/pingo/internal/core"
-	"github.com/10166/pingo/internal/macos"
 	"github.com/10166/pingo/internal/ocr"
+	"github.com/10166/pingo/internal/platform"
 	"github.com/10166/pingo/internal/stitch"
 	"github.com/10166/pingo/internal/ui"
 	"github.com/egoist/mygo"
@@ -41,7 +41,7 @@ const (
 type AppController struct {
 	mu sync.Mutex
 
-	platform    *macos.Platform
+	platform    *platform.Platform
 	configStore *app.ConfigStore
 	cfg         core.Config
 	state       *app.StateMachine
@@ -98,13 +98,13 @@ func runOnUI(fn func()) {
 }
 
 func NewAppController(
-	platform *macos.Platform,
+	plat *platform.Platform,
 	cfgStore *app.ConfigStore,
 	history core.HistoryStore,
 	clipboard core.ClipboardPort,
 ) *AppController {
-	if platform == nil {
-		platform = macos.NewStubPlatform()
+	if plat == nil {
+		plat = platform.NewStub()
 	}
 	cfg := core.DefaultConfig()
 	if cfgStore != nil {
@@ -114,14 +114,14 @@ func NewAppController(
 	}
 
 	ctrl := &AppController{
-		platform:    platform,
+		platform:    plat,
 		configStore: cfgStore,
 		cfg:         cfg,
 		state:       app.NewStateMachine(),
-		perms:       app.NewPermissionCoordinator(platform.Inspector),
+		perms:       app.NewPermissionCoordinator(plat.Inspector),
 		history:     history,
 		clipboard:   clipboard,
-		captureCrd:  capture.NewCoordinator(platform.Capturer, platform.Inspector),
+		captureCrd:  capture.NewCoordinator(plat.Capturer, plat.Inspector),
 		snapEngine:  capture.NewSnapEngine(int32(os.Getpid())),
 		stitcher:    stitch.NewRollingStitcher(),
 		docAdapter:  newAnnotateDocAdapter(),
@@ -145,7 +145,7 @@ func NewAppController(
 		OnInspectElements: ctrl.handleInspectElements,
 		OnSampleMagnifier: ctrl.handleSampleMagnifier,
 	}
-	ctrl.overlayCtrl = ui.NewOverlayController(platform.WindowLevel, overlayActions)
+	ctrl.overlayCtrl = ui.NewOverlayController(plat.WindowLevel, overlayActions)
 	ctrl.overlayCtrl.SetAnnotationDoc(ctrl.docAdapter)
 
 	pinActions := ui.PinActions{
@@ -194,8 +194,8 @@ func NewAppController(
 		CheckPermissions:       ctrl.perms.Status,
 		RequestScreenRecording: ctrl.perms.RequestScreenRecording,
 		OpenPermissionSettings: ctrl.perms.OpenSettings,
-		IsLoginItemEnabled:     platform.LoginItem.IsEnabled,
-		SetLoginItemEnabled:    platform.LoginItem.SetEnabled,
+		IsLoginItemEnabled:     plat.LoginItem.IsEnabled,
+		SetLoginItemEnabled:    plat.LoginItem.SetEnabled,
 		ChooseSaveDir: func(current string) (string, error) {
 			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Title:             "选择默认截图保存目录",
@@ -256,6 +256,9 @@ func (c *AppController) Start() {
 }
 
 func (c *AppController) setupAppMenu() {
+	if !supportsAppMenu() {
+		return
+	}
 	icons := loadMenuIcons()
 	cfg := c.loadConfig()
 	c.mu.Lock()
@@ -482,10 +485,11 @@ func (c *AppController) buildTrayMenu() *mygo.Menu {
 
 func (c *AppController) setupTray() {
 	menu := c.buildTrayMenu()
+	icon, iconIsTemplate := trayIcon()
 	tray, err := mygo.NewTray(mygo.TrayOptions{
 		ID:             "dev.pingo.tray",
-		Icon:           trayTemplatePNG,
-		IconIsTemplate: true,
+		Icon:           icon,
+		IconIsTemplate: iconIsTemplate,
 		ToolTip:        "PinGo · 截图、标注与悬浮贴图",
 		Menu:           menu,
 	})
@@ -633,7 +637,7 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 			)
 		}
 
-		if _, err := macos.MaterializePixels(res.Frame); err != nil {
+		if _, err := c.platform.MaterializePixels(res.Frame); err != nil {
 			batch, _ := session.Wait()
 			if batch != nil {
 				batch.Release()
@@ -735,7 +739,7 @@ func (c *AppController) ensureCompositedSelection(rect core.LogicalRect) (*image
 	var cropped *image.NRGBA
 	var err error
 	if frame != nil {
-		if _, err := macos.MaterializePixels(frame); err != nil {
+		if _, err := c.platform.MaterializePixels(frame); err != nil {
 			return nil, disp, "", err
 		}
 		globalRect := capture.DisplayLocalToLogical(disp, rect)
@@ -1275,7 +1279,7 @@ func (c *AppController) handleStartScroll(rect core.LogicalRect) {
 				if err != nil || frame == nil {
 					continue
 				}
-				img, err := macos.FrameToNRGBA(frame)
+				img, err := c.platform.FrameToNRGBA(frame)
 				frame.Release()
 				if err != nil || img == nil {
 					continue
