@@ -116,6 +116,7 @@ type HistoryActions struct {
 
 // PrefsActions defines callbacks used by the native preferences window.
 type PrefsActions struct {
+	OCRLanguages           func() ([]string, error)
 	LoadConfig             func() core.Config
 	SaveConfig             func(cfg core.Config) error
 	CheckHotkeyConflicts   func(hk core.HotkeyConfig) []string

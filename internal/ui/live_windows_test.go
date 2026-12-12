@@ -228,7 +228,7 @@ func TestLiveWindowsDesktopWindows(t *testing.T) {
 		},
 	})
 	mygo.RunOnMain(pc.Open)
-	for _, tab := range []string{prefsTabGeneral, prefsTabHotkeys, prefsTabExport, prefsTabUpdates} {
+	for _, tab := range []string{prefsTabGeneral, prefsTabHotkeys, prefsTabExport, prefsTabPermissions, prefsTabUpdates} {
 		mygo.RunOnMain(func() { pc.State().SetTab(tab) })
 		livePicture(t, outDir, "live_prefs_"+tab, func() *mygo.Window { return pc.win })
 	}

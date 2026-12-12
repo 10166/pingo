@@ -216,6 +216,9 @@ func NewAppController(
 		OpenURL:            mygo.Shell.OpenExternal,
 		AppVersion:         appVersion,
 	}
+	if provider, ok := plat.OCR.(interface{ Languages() ([]string, error) }); ok {
+		prefsActions.OCRLanguages = provider.Languages
+	}
 	ctrl.prefsWin = ui.NewPrefsWindowController(prefsActions)
 
 	return ctrl
@@ -232,6 +235,9 @@ func (c *AppController) Start() {
 		}
 	}()
 	go func() {
+		if runtime.GOOS == "windows" {
+			return
+		}
 		// Silently pre-warm Apple Vision E5RT neural bundle cache in the background on startup
 		// so the first user OCR click completes in <500ms instead of paying one-time E5RT compile.
 		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
@@ -885,7 +891,7 @@ func (c *AppController) handleOverlayOCR(rect core.LogicalRect, _ []core.Annotat
 	}
 	log.Printf("pingo: OCR completed in %v (blocks=%d barcodes=%d size=%dx%d)",
 		time.Since(tOCR), len(res.Blocks), len(res.Barcodes), img.Bounds().Dx(), img.Bounds().Dy())
-	if res != nil && res.FullText == "" {
+	if res != nil && (res.FullText == "" || runtime.GOOS == "windows" && len(res.Barcodes) > 0) {
 		text, _ := ocr.PreferBarcodeOrText(res, layoutMode)
 		res.FullText = text
 	}

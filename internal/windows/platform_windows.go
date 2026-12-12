@@ -14,5 +14,5 @@ func NewPlatform() (*platform.Platform, error) {
 	if err := d.RefreshDisplays(context.Background()); err != nil {
 		return nil, err
 	}
-	return &platform.Platform{Capturer: d, Inspector: d, WindowLevel: d, LoginItem: loginItem{}, OCR: platform.NewStub().OCR}, nil
+	return &platform.Platform{Capturer: d, Inspector: d, WindowLevel: d, LoginItem: loginItem{}, OCR: nativeOCR{}}, nil
 }

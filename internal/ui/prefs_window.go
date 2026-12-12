@@ -136,7 +136,7 @@ func (st *PrefsState) Touch() {
 // SetTab makes tab the pane the Settings window shows, giving up a shortcut
 // recording. "" is the general pane.
 func (st *PrefsState) SetTab(tab string) {
-	if tab == "" || isWindows && tab == prefsTabPermissions {
+	if tab == "" {
 		tab = prefsTabGeneral
 	}
 	st.ActiveTab = tab
@@ -563,9 +563,9 @@ func PrefsView(st *PrefsState, onClose func()) {
 						return len(st.Conflicts) > 0
 					}},
 					{prefsTabExport, "导出", icons.export, nil},
-					{prefsTabPermissions, "权限", icons.permissions, func() bool {
+					{prefsTabPermissions, platformText("权限", "OCR 语言"), icons.permissions, func() bool {
 						st.ver.Get()
-						return !st.Permissions.ScreenRecording
+						return !isWindows && !st.Permissions.ScreenRecording
 					}},
 					{prefsTabUpdates, "更新与关于", icons.updates, func() bool {
 						st.ver.Get()
@@ -575,9 +575,7 @@ func PrefsView(st *PrefsState, onClose func()) {
 
 				ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 					for _, item := range navItems {
-						if isWindows && item.id == prefsTabPermissions {
-							continue
-						}
+
 						it := item
 						prefsSidebarItem(pal, it.id, it.label, it.icon, st, it.badge)
 					}
@@ -663,7 +661,7 @@ func tabTitle(tab string) string {
 	case prefsTabExport:
 		return "导出"
 	case prefsTabPermissions:
-		return "权限"
+		return platformText("权限", "OCR 语言")
 	case prefsTabUpdates:
 		return "更新与关于"
 	default:
@@ -954,6 +952,33 @@ func prefsExportPane(st *PrefsState, pal prefsThemePalette) {
 }
 
 func prefsPermissionsPane(st *PrefsState, pal prefsThemePalette) {
+	if isWindows {
+		c := ui.Current()
+		status := ui.NewSignal("正在检测…")
+		check := func() {
+			go func() {
+				msg := "未安装 OCR 语言，请在 Windows 设置中添加语言。"
+				if st.Actions.OCRLanguages != nil {
+					tags, err := st.Actions.OCRLanguages()
+					if err != nil {
+						msg = err.Error()
+					} else if len(tags) > 0 {
+						msg = "已安装 " + strings.Join(tags, "、") + "　当前使用 " + tags[0]
+					}
+				}
+				c.Post(func() { status.Set(msg) })
+			}()
+		}
+		prefsGroup(pal, "Windows 离线文字识别", func() {
+			ui.Text(status).Style(style.FontSize(13), style.TextColor(pal.TextPrimary))
+			prefsDivider(pal)
+			ui.Text("优先使用简体中文，其次为繁体中文、英语及其他已安装语言。").Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+			ui.Text("添加语言后，点击重新检测。二维码和条码识别无需语言包。").Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
+		})
+		ui.Button("重新检测").OnClick(check)
+		check()
+		return
+	}
 	screenRecording := func() bool {
 		st.ver.Get()
 		return st.Permissions.ScreenRecording

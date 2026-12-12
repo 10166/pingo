@@ -1198,12 +1198,10 @@ func TestPrefsWindowLightDarkAndUpdates(t *testing.T) {
 	}{
 		{"快捷键", prefsTabHotkeys},
 		{"导出", prefsTabExport},
-		{"权限", prefsTabPermissions},
+		{platformText("权限", "OCR 语言"), prefsTabPermissions},
 		{"更新与关于", prefsTabUpdates},
 	} {
-		if isWindows && tab.id == prefsTabPermissions {
-			continue
-		}
+
 		if err := tester.Click(tab.label); err != nil {
 			t.Fatalf("Click tab %q failed: %v", tab.label, err)
 		}
