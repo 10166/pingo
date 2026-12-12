@@ -1,7 +1,22 @@
-SHELL := /bin/zsh
+# The recipes are written for a POSIX shell. On Windows make runs them with
+# the sh on its PATH, and otherwise with cmd.exe, which cannot: then they use
+# the sh Git for Windows installs, where its installer puts it.
+ifeq ($(OS),Windows_NT)
+ifeq ($(SHELL),sh.exe)
+GIT_USR_BIN := C:/Program\ Files/Git/usr/bin
+ifeq ($(wildcard $(GIT_USR_BIN)/sh.exe),)
+$(error The recipes need a POSIX shell: run make from Git Bash, or put a sh on the PATH.)
+endif
+SHELL := C:/Program Files/Git/usr/bin/sh.exe
+export PATH := C:/Program Files/Git/usr/bin;$(PATH)
+endif
+endif
+
 GO ?= go
-GOOS_TARGET := darwin
-GOARCH_TARGET := arm64
+# What build and build-prod build for: this machine, unless GOOS or GOARCH is
+# given, as in GOOS=darwin GOARCH=arm64 make build.
+GOOS_TARGET ?= $(shell $(GO) env GOOS)
+GOARCH_TARGET ?= $(shell $(GO) env GOARCH)
 VERSION ?= 1.1.0
 BINARY := dist/pingo
 PROD_LDFLAGS := -s -w -X github.com/egoist/mygo.production=1 -X main.appVersion=$(VERSION)
@@ -21,12 +36,10 @@ build-prod:
 vet:
 	CGO_ENABLED=0 $(GO) vet ./...
 
+# mygo vet checks the native UI for what MyGo 1.0 changed. Its command is a
+# tool dependency of go.mod, so it needs no separate install.
 mygo-vet:
-	@if command -v mygo >/dev/null 2>&1; then \
-		mygo vet .; \
-	else \
-		echo "mygo CLI not in PATH (optional; run 'go install github.com/egoist/mygo/cmd/mygo@v0.11.1' to enable)"; \
-	fi
+	CGO_ENABLED=0 $(GO) tool mygo vet .
 
 test:
 	CGO_ENABLED=0 $(GO) test -count=1 ./...
@@ -47,6 +60,8 @@ check-constraints:
 	fi
 	@echo "==> All architectural constraints passed."
 
+ifeq ($(GOOS_TARGET),darwin)
+
 otool-check: build-prod
 	@echo "==> Checking linked dynamic libraries (must be system-only, zero third-party dylibs)..."
 	@otool -L $(BINARY)
@@ -60,6 +75,18 @@ dmg:
 
 verify: check-constraints vet test build otool-check
 	@echo "==> PinGo verify succeeded."
+
+else
+
+# otool and the DMG are macOS's own: a macOS build is checked and packaged on a Mac.
+otool-check dmg:
+	@echo "==> 'make $@' needs a macOS build: run it on a Mac."
+	@exit 1
+
+verify: check-constraints vet test build
+	@echo "==> PinGo verify succeeded."
+
+endif
 
 clean:
 	rm -rf dist build
