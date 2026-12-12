@@ -19,6 +19,11 @@ func configurePlatformApp() {}
 //go:embed tray_windows.png
 var trayWindowsPNG []byte
 
+//go:embed gozxing-LICENSE.txt
+var barcodeNotice string
+
+func init() { thirdPartyNotices = barcodeNotice }
+
 // trayIcon returns the tray image. Windows does not recolor template images.
 func trayIcon() (png []byte, isTemplate bool) {
 	return trayWindowsPNG, false

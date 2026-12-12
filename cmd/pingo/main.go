@@ -16,9 +16,17 @@ import (
 
 var appVersion = "1.1.0"
 
+var thirdPartyNotices string
+
 func main() {
+	showNotices := flag.Bool("notices", false, "print bundled third-party notices and exit")
 	showVersion := flag.Bool("version", false, "print PinGo version and exit")
 	flag.Parse()
+
+	if *showNotices {
+		fmt.Print(thirdPartyNotices)
+		return
+	}
 
 	if *showVersion {
 		fmt.Printf("PinGo v%s\n", appVersion)
