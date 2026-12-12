@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"runtime"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -101,11 +100,35 @@ func TestUpdateCheckerShouldAutoCheckAndThrottle(t *testing.T) {
 	}
 }
 
+func TestSelectReleaseAsset(t *testing.T) {
+	amd := githubReleaseAsset{Name: "PinGo-amd64.dmg", BrowserDownloadURL: "https://example.com/amd64.dmg"}
+	arm := githubReleaseAsset{Name: "PinGo-arm64.dmg", BrowserDownloadURL: "https://example.com/arm64.dmg"}
+	const page = "https://example.com/release"
+	for _, tc := range []struct {
+		name   string
+		arch   string
+		assets []githubReleaseAsset
+		want   githubReleaseAsset
+	}{
+		{"amd64", "amd64", []githubReleaseAsset{arm, amd}, amd},
+		{"arm64", "arm64", []githubReleaseAsset{amd, arm}, arm},
+		{"first available DMG", "386", []githubReleaseAsset{amd, arm}, amd},
+		{"release page", "arm64", nil, githubReleaseAsset{BrowserDownloadURL: page}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name, url := selectReleaseAsset(tc.assets, page, tc.arch)
+			if name != tc.want.Name || url != tc.want.BrowserDownloadURL {
+				t.Fatalf("got (%q, %q), want %+v", name, url, tc.want)
+			}
+		})
+	}
+}
+
 func TestUpdateCheckerGitHubResponses(t *testing.T) {
 	var mode atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch mode.Load() {
-		case 0: // newer release with arm64 dmg asset
+		case 0: // newer release with a single DMG
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{
 				"tag_name": "v1.1.0",
@@ -114,8 +137,7 @@ func TestUpdateCheckerGitHubResponses(t *testing.T) {
 				"html_url": "https://github.com/10166/pingo/releases/tag/v1.1.0",
 				"published_at": "2026-12-12T10:30:00Z",
 				"assets": [
-					{"name": "PinGo-v1.1.0-amd64.dmg", "browser_download_url": "https://example.com/amd64.dmg"},
-					{"name": "PinGo-v1.1.0-arm64.dmg", "browser_download_url": "https://example.com/arm64.dmg"}
+					{"name": "PinGo-v1.1.0.dmg", "browser_download_url": "https://example.com/pingo.dmg"}
 				]
 			}`))
 		case 1: // same version
@@ -135,7 +157,7 @@ func TestUpdateCheckerGitHubResponses(t *testing.T) {
 	uc := NewUpdateChecker("1.0.0")
 	uc.APIBaseURL = srv.URL
 
-	// Mode 0: Update available + selects arch DMG
+	// Mode 0: Update available with a download link.
 	info, err := uc.Check(context.Background())
 	if err != nil {
 		t.Fatalf("mode 0 Check failed: %v", err)
@@ -143,9 +165,7 @@ func TestUpdateCheckerGitHubResponses(t *testing.T) {
 	if !info.HasUpdate || info.LatestVersion != "1.1.0" || info.TagName != "v1.1.0" {
 		t.Fatalf("unexpected update info: %+v", info)
 	}
-	// The asset is the one of the architecture the check runs on.
-	wantName := "PinGo-v1.1.0-" + runtime.GOARCH + ".dmg"
-	if info.DownloadURL != "https://example.com/"+runtime.GOARCH+".dmg" || info.AssetName != wantName {
+	if info.DownloadURL != "https://example.com/pingo.dmg" || info.AssetName != "PinGo-v1.1.0.dmg" {
 		t.Fatalf("unexpected selected asset: name=%q url=%q", info.AssetName, info.DownloadURL)
 	}
 

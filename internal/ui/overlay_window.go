@@ -1034,7 +1034,6 @@ func overlayPress(st *OverlayState, ev ui.PointerEvent, pt core.LogicalPoint) {
 		localPt := toRegionLocal(pt, st.Selection)
 		if tool == core.ToolText {
 			st.EditingText = true
-			st.TextDraft.Set("")
 			st.TextAnchor = localPt
 			st.EditingExistingID = 0
 			return
@@ -1077,6 +1076,12 @@ func overlayPress(st *OverlayState, ev ui.PointerEvent, pt core.LogicalPoint) {
 }
 
 func overlayDragMove(st *OverlayState, ev ui.PointerEvent, pt core.LogicalPoint) {
+	// OnPointerMove only tracks the pointer while no button is down.
+	st.Cursor = pt
+	st.HasCursor = true
+	if st.DragMode != "draw" && st.DragMode != "move_ann" {
+		st.RefreshMagnifier()
+	}
 	if st.DragMode == "" {
 		// A press that started no drag (on a floating panel's area) still tracks
 		// the snap candidates under the pointer.

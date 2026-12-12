@@ -217,6 +217,62 @@ func TestOverlayInteractionsViaTester(t *testing.T) {
 	st.ClearSessionData()
 }
 
+func TestOverlayDragMagnifier(t *testing.T) {
+	st := NewOverlayState(core.DisplayInfo{Bounds: core.LogicalRect{W: 900, H: 600}, Scale: 1}, nil, OverlayActions{
+		OnSampleMagnifier: func(pt core.LogicalPoint) *MagnifierSample {
+			return &MagnifierSample{Center: pt}
+		},
+	})
+	tester := ui.NewTester(func() { OverlayView(st) }, 900, 600)
+	tester.Frame()
+	drag := func(from, to ui.Point, mode string) {
+		t.Helper()
+		tester.Press(from, 0)
+		tester.MoveTo(to)
+		tester.Frame()
+		want := core.LogicalPoint{X: float64(to.X), Y: float64(to.Y)}
+		if st.DragMode != mode || st.Cursor != want || st.Magnifier == nil || st.Magnifier.Center != want {
+			t.Fatalf("expected %s at %v, got mode=%q cursor=%v sample=%+v", mode, want, st.DragMode, st.Cursor, st.Magnifier)
+		}
+		tester.Release(to)
+		tester.Frame()
+	}
+	drag(ui.Point{X: 120, Y: 150}, ui.Point{X: 500, Y: 400}, "select")
+	drag(ui.Point{X: 500, Y: 275}, ui.Point{X: 550, Y: 275}, "resize_sel")
+	assertCleanGraph(t, tester)
+}
+
+func TestOverlayRepositionTextDraft(t *testing.T) {
+	st := NewOverlayState(core.DisplayInfo{Bounds: core.LogicalRect{W: 1200, H: 800}, Scale: 1}, nil, OverlayActions{})
+	st.HasSelection = true
+	st.Selection = core.LogicalRect{X: 50, Y: 50, W: 900, H: 600}
+	st.Doc.SetActiveTool(core.ToolText)
+	tester := ui.NewTester(func() { OverlayView(st) }, 1200, 800)
+	tester.Frame()
+	tester.ClickAt(ui.Point{X: 120, Y: 150})
+	tester.Frame()
+	tester.Type("hello")
+	tester.ClickAt(ui.Point{X: 500, Y: 400})
+	tester.Frame()
+	if r, ok := tester.Find("确定"); !ok || r.X < 500 || r.Y < 400 {
+		t.Fatalf("editor did not follow the new anchor: %+v", r)
+	}
+	style := st.Doc.Style()
+	style.FontSize = 32
+	st.Doc.SetStyle(style)
+	st.Touch()
+	tester.Frame()
+	tester.Type("!")
+	tester.Key(0, ui.KeyEnter)
+	tester.Frame()
+	items := st.Doc.Items()
+	if st.EditingText || len(items) != 1 || items[0].Text != "hello!" || items[0].Style != style ||
+		items[0].Bounds.X != 450 || items[0].Bounds.Y != 350 {
+		t.Fatalf("expected one draft committed at the new anchor, got %+v", items)
+	}
+	assertCleanGraph(t, tester)
+}
+
 func TestToolbarSmartAvoidanceAndRender(t *testing.T) {
 	screen := core.LogicalRect{W: 1200, H: 800}
 

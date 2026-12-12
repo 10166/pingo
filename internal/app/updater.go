@@ -85,14 +85,14 @@ func (u *UpdateChecker) CheckIfDue(ctx context.Context, cfg core.UpdateConfig) (
 }
 
 type githubReleasePayload struct {
-	TagName     string                `json:"tag_name"`
-	Name        string                `json:"name"`
-	Body        string                `json:"body"`
-	HTMLURL     string                `json:"html_url"`
-	Draft       bool                  `json:"draft"`
-	Prerelease  bool                  `json:"prerelease"`
-	PublishedAt time.Time             `json:"published_at"`
-	Assets      []githubReleaseAsset  `json:"assets"`
+	TagName     string               `json:"tag_name"`
+	Name        string               `json:"name"`
+	Body        string               `json:"body"`
+	HTMLURL     string               `json:"html_url"`
+	Draft       bool                 `json:"draft"`
+	Prerelease  bool                 `json:"prerelease"`
+	PublishedAt time.Time            `json:"published_at"`
+	Assets      []githubReleaseAsset `json:"assets"`
 }
 
 type githubReleaseAsset struct {
@@ -174,7 +174,7 @@ func (u *UpdateChecker) Check(ctx context.Context) (*core.UpdateInfo, error) {
 	if latest == "" {
 		latest = NormalizeVersion(rel.Name)
 	}
-	assetName, downloadURL := selectReleaseAsset(rel.Assets, rel.HTMLURL)
+	assetName, downloadURL := selectReleaseAsset(rel.Assets, rel.HTMLURL, runtime.GOARCH)
 	releaseName := strings.TrimSpace(rel.Name)
 	if releaseName == "" {
 		releaseName = rel.TagName
@@ -196,8 +196,8 @@ func (u *UpdateChecker) Check(ctx context.Context) (*core.UpdateInfo, error) {
 	}, nil
 }
 
-func selectReleaseAsset(assets []githubReleaseAsset, fallbackHTMLURL string) (name, url string) {
-	archToken := strings.ToLower(runtime.GOARCH)
+func selectReleaseAsset(assets []githubReleaseAsset, fallbackHTMLURL, arch string) (name, url string) {
+	archToken := strings.ToLower(arch)
 	for _, a := range assets {
 		lower := strings.ToLower(a.Name)
 		if strings.HasSuffix(lower, ".dmg") && strings.Contains(lower, archToken) && a.BrowserDownloadURL != "" {

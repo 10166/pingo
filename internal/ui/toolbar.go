@@ -438,17 +438,33 @@ func toolbarActionPill[V ui.StringValue](label V, tip string, active func() bool
 		})
 }
 
-// InlineTextEditorView renders the IME-aware inline text input at the clicked annotation position.
+// InlineTextEditorView keeps the input aligned with the current draft.
 func InlineTextEditorView(st *OverlayState) {
 	if st == nil || !st.EditingText {
 		return
 	}
-	style := DefaultAnnotationStyle()
-	if st.Doc != nil {
-		style = st.Doc.Style()
+	// Recreate the focused input only when its placement or style changes.
+	// The draft signal survives the change.
+	type editorLayout struct {
+		position core.LogicalPoint
+		style    core.AnnotationStyle
 	}
-	x := float32(st.Selection.X + st.TextAnchor.X)
-	y := float32(st.Selection.Y + st.TextAnchor.Y)
+	ui.DynamicOn(func() editorLayout {
+		st.ver.Get()
+		pos := core.LogicalPoint{X: st.Selection.X + st.TextAnchor.X, Y: st.Selection.Y + st.TextAnchor.Y}
+		style := DefaultAnnotationStyle()
+		if st.Doc != nil {
+			style = st.Doc.Style()
+		}
+		return editorLayout{pos, style}
+	}, func(layout editorLayout) {
+		inlineTextEditor(st, layout.position, layout.style)
+	})
+}
+
+// inlineTextEditor renders the IME-aware input at the draft's screen position.
+func inlineTextEditor(st *OverlayState, pos core.LogicalPoint, style core.AnnotationStyle) {
+	x, y := float32(pos.X), float32(pos.Y)
 	fs := float32(style.FontSize)
 	if fs <= 0 {
 		fs = 16
@@ -475,7 +491,6 @@ func InlineTextEditorView(st *OverlayState) {
 		st.Touch()
 	}
 
-	// The editor is made for one edit, at the anchor the click set.
 	ui.Row().
 		Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Gap(4), s.Padding(4, 6), s.Radius(6), s.Background(ThemeTokens.SurfaceElevated), s.BorderWidth(1.5), s.BorderColor(ThemeTokens.Accent), s.Align(s.Center)).
 		Children(func() {
