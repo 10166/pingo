@@ -2,15 +2,19 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"image"
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/10166/pingo/internal/annotate"
 	"github.com/10166/pingo/internal/app"
@@ -335,4 +339,72 @@ func makeGradientNRGBA(w, h, yOffset int) *image.NRGBA {
 		}
 	}
 	return img
+}
+
+func TestAppControllerUpdateThrottlingAndAppearance(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfgStore := app.NewConfigStore(filepath.Join(tmpDir, "config.json"))
+	cfg := core.DefaultConfig()
+	if cfg.Appearance != core.AppearanceSystem {
+		t.Fatalf("expected default AppearanceSystem, got %q", cfg.Appearance)
+	}
+	if err := cfgStore.Save(cfg); err != nil {
+		t.Fatalf("save config: %v", err)
+	}
+
+	var hits atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{
+			"tag_name": "v9.9.0",
+			"name": "PinGo v9.9.0",
+			"body": "Test release",
+			"html_url": "https://github.com/10166/pingo/releases/tag/v9.9.0",
+			"assets": [{"name": "PinGo-v9.9.0-arm64.dmg", "browser_download_url": "https://example.com/PinGo-v9.9.0-arm64.dmg"}]
+		}`))
+	}))
+	defer srv.Close()
+
+	ctrl := NewAppController(macos.NewStubPlatform(), cfgStore, nil, &memClipboard{})
+	ctrl.updater.APIBaseURL = srv.URL
+
+	// 1. First auto-check runs (LastCheckedAt is zero) and persists LastCheckedAt.
+	info, checked := ctrl.checkUpdatesAuto(context.Background())
+	if !checked || info == nil || !info.HasUpdate {
+		t.Fatalf("expected first auto-check to find update, got checked=%v info=%+v", checked, info)
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected 1 HTTP hit, got %d", hits.Load())
+	}
+
+	// 2. Immediate second auto-check is throttled (zero HTTP hits).
+	if _, checked2 := ctrl.checkUpdatesAuto(context.Background()); checked2 {
+		t.Fatal("expected immediate second auto-check to be throttled")
+	}
+	if hits.Load() != 1 {
+		t.Fatalf("expected still 1 HTTP hit after throttle, got %d", hits.Load())
+	}
+
+	// 3. Reloading persisted config preserves LastCheckedAt >= 24h throttle.
+	reloaded, err := cfgStore.Load()
+	if err != nil {
+		t.Fatalf("reload config: %v", err)
+	}
+	if reloaded.Update.LastCheckedAt.IsZero() {
+		t.Fatal("expected LastCheckedAt persisted to config.json")
+	}
+	if ctrl.updater.ShouldAutoCheck(reloaded.Update) {
+		t.Fatal("expected reloaded config to remain throttled")
+	}
+
+	// 4. Manual check bypasses the auto-check interval.
+	manualInfo, err := ctrl.CheckUpdatesManual()
+	if err != nil || manualInfo == nil || !manualInfo.HasUpdate {
+		t.Fatalf("expected manual check to succeed, got info=%+v err=%v", manualInfo, err)
+	}
+	if hits.Load() != 2 {
+		t.Fatalf("expected 2 HTTP hits after manual check, got %d", hits.Load())
+	}
+	_ = time.Now()
 }

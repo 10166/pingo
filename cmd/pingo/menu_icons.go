@@ -20,6 +20,7 @@ type menuIconSet struct {
 	closeAll *mygo.MenuIcon
 	history  *mygo.MenuIcon
 	settings *mygo.MenuIcon
+	update   *mygo.MenuIcon
 	info     *mygo.MenuIcon
 	quit     *mygo.MenuIcon
 }
@@ -44,6 +45,7 @@ func loadMenuIcons() *menuIconSet {
 			closeAll: svgTemplateIcon(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M6 6l4 4"/><path d="M10 6l-4 4"/></svg>`),
 			history:  svgTemplateIcon(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 4.8V8l2.2 1.4"/></svg>`),
 			settings: svgTemplateIcon(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.3"/><path d="M8 12.5v1.3"/><path d="M2.2 8h1.3"/><path d="M12.5 8h1.3"/><path d="M3.9 3.9l.9.9"/><path d="M11.2 11.2l.9.9"/><path d="M12.1 3.9l-.9.9"/><path d="M4.8 11.2l-.9.9"/></svg>`),
+			update:   svgTemplateIcon(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M13 7.5A5 5 0 0 0 3.7 5.6"/><path d="M3.5 3v2.8h2.8"/><path d="M3 8.5a5 5 0 0 0 9.3 1.9"/><path d="M12.5 13v-2.8H9.7"/></svg>`),
 			info:     svgTemplateIcon(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="8" r="5.5"/><path d="M8 7.5v3.3"/><circle cx="8" cy="5.2" r="0.6" fill="#000000" stroke="none"/></svg>`),
 			quit:     svgTemplateIcon(`<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="#000000" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.4v4.8"/><path d="M4.5 4.2a5.2 5.2 0 1 0 7 0"/></svg>`),
 		}

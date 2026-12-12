@@ -125,4 +125,8 @@ type PrefsActions struct {
 	IsLoginItemEnabled     func() (bool, error)
 	SetLoginItemEnabled    func(enabled bool) error
 	ChooseSaveDir          func(current string) (string, error)
+	OnAppearanceChange     func(mode core.AppearanceMode)
+	CheckUpdates           func() (*core.UpdateInfo, error)
+	OpenURL                func(url string) error
+	AppVersion             string
 }

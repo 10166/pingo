@@ -2,8 +2,9 @@ SHELL := /bin/zsh
 GO ?= go
 GOOS_TARGET := darwin
 GOARCH_TARGET := arm64
+VERSION ?= 1.1.0
 BINARY := dist/pingo
-PROD_LDFLAGS := -s -w -X github.com/egoist/mygo.production=1
+PROD_LDFLAGS := -s -w -X github.com/egoist/mygo.production=1 -X main.appVersion=$(VERSION)
 
 .PHONY: all build build-prod vet mygo-vet test bench check-constraints otool-check dmg verify clean
 
@@ -11,7 +12,7 @@ all: verify
 
 build:
 	@mkdir -p dist
-	CGO_ENABLED=0 GOOS=$(GOOS_TARGET) GOARCH=$(GOARCH_TARGET) $(GO) build -trimpath -ldflags="-s -w" -o $(BINARY) ./cmd/pingo
+	CGO_ENABLED=0 GOOS=$(GOOS_TARGET) GOARCH=$(GOARCH_TARGET) $(GO) build -trimpath -ldflags="-s -w -X main.appVersion=$(VERSION)" -o $(BINARY) ./cmd/pingo
 
 build-prod:
 	@mkdir -p dist

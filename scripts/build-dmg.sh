@@ -6,8 +6,8 @@ export COPYFILE_DISABLE=1
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${PINGO_VERSION:-1.0.0}"
-DMG_VERSION="${PINGO_DMG_VERSION:-1.0}"
+VERSION="${PINGO_VERSION:-1.1.0}"
+DMG_VERSION="${PINGO_DMG_VERSION:-1.1.0}"
 ARCH="${PINGO_ARCH:-arm64}"
 OUT_DIR="$ROOT_DIR/dist"
 APP_NAME="PinGo.app"
@@ -28,7 +28,7 @@ echo "==> [1/4] Building PinGo binary (CGO_ENABLED=0, darwin/${ARCH}, mygo_noins
 CGO_ENABLED=0 GOOS=darwin GOARCH="$ARCH" go build \
   -trimpath \
   -tags mygo_noinspector \
-  -ldflags="-s -w -X github.com/egoist/mygo.production=1" \
+  -ldflags="-s -w -X github.com/egoist/mygo.production=1 -X main.appVersion=${VERSION}" \
   -o "$OUT_DIR/pingo" \
   ./cmd/pingo
 

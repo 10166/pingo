@@ -27,13 +27,32 @@ type HistoryConfig struct {
 	MaxEntries int  `json:"max_entries"`
 }
 
+// AppearanceMode controls the UI appearance for windows that support light/dark themes.
+type AppearanceMode string
+
+const (
+	AppearanceSystem AppearanceMode = "system"
+	AppearanceLight  AppearanceMode = "light"
+	AppearanceDark   AppearanceMode = "dark"
+)
+
+// UpdateConfig controls automatic GitHub Releases update checking and throttling.
+type UpdateConfig struct {
+	AutoCheck     bool      `json:"auto_check"`
+	IntervalHours int       `json:"interval_hours"` // >= 24 (24 = daily, 72 = 3 days, 168 = weekly)
+	LastCheckedAt time.Time `json:"last_checked_at,omitempty"`
+	SkippedTag    string    `json:"skipped_tag,omitempty"`
+}
+
 // Config is the persistent user configuration stored locally.
 type Config struct {
-	Hotkeys        HotkeyConfig  `json:"hotkeys"`
-	Export         ExportConfig  `json:"export"`
-	History        HistoryConfig `json:"history"`
-	LaunchAtLogin  bool          `json:"launch_at_login"`
-	AutoCopyOnDone bool          `json:"auto_copy_on_done"`
+	Hotkeys        HotkeyConfig   `json:"hotkeys"`
+	Export         ExportConfig   `json:"export"`
+	History        HistoryConfig  `json:"history"`
+	Appearance     AppearanceMode `json:"appearance"`
+	Update         UpdateConfig   `json:"update"`
+	LaunchAtLogin  bool           `json:"launch_at_login"`
+	AutoCopyOnDone bool           `json:"auto_copy_on_done"`
 }
 
 // DefaultConfig returns the PRD v1.2 default preferences.
@@ -57,6 +76,11 @@ func DefaultConfig() Config {
 		History: HistoryConfig{
 			Enabled:    true,
 			MaxEntries: 30,
+		},
+		Appearance: AppearanceSystem,
+		Update: UpdateConfig{
+			AutoCheck:     true,
+			IntervalHours: 24,
 		},
 		LaunchAtLogin:  false,
 		AutoCopyOnDone: true,

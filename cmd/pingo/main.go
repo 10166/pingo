@@ -13,7 +13,7 @@ import (
 	"github.com/egoist/mygo"
 )
 
-const appVersion = "1.0.0"
+var appVersion = "1.1.0"
 
 func main() {
 	showVersion := flag.Bool("version", false, "print PinGo version and exit")
@@ -48,6 +48,9 @@ func main() {
 	}
 
 	ctrl := NewAppController(platform, cfgStore, historyStore, mygoClipboard{})
+
+	// Apply initial appearance (defaults to system Light/Dark) before creating windows.
+	applyThemeSource(cfg.Appearance)
 
 	// Run purely as a macOS menu-bar accessory app with zero Dock icon.
 	mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)

@@ -3,6 +3,8 @@ package ui
 import (
 	"image"
 	"image/color"
+	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -824,4 +826,266 @@ func TestNoWebViewOrCGOInUI(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestPinWheelAndPinchZoom(t *testing.T) {
+	pinImg := makeCheckerNRGBA(400, 300, color.NRGBA{R: 40, G: 110, B: 220, A: 255}, color.NRGBA{R: 240, G: 245, B: 255, A: 255})
+	st := NewPinItemState(core.PinSpec{
+		ID:          "pin-zoom",
+		ContentType: core.PinImage,
+		ScreenRect:  core.LogicalRect{X: 100, Y: 100, W: 200, H: 150},
+		Image:       pinImg,
+		Scale:       1.0,
+		Opacity:     1.0,
+	})
+	defer st.Release()
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		c.SetTheme(PinGoDarkTheme())
+		PinView(c, st, PinActions{}, nil)
+	}, 400, 300)
+	tester.Frame()
+
+	// 1. Two-finger pinch zoom-in anchored at (60, 45) local -> cursor screen point stays invariant.
+	cursorX, cursorY := 60.0, 45.0
+	anchorScreenX := st.Spec.ScreenRect.X + cursorX
+	anchorScreenY := st.Spec.ScreenRect.Y + cursorY
+
+	tester.Pinch(float32(cursorX), float32(cursorY), 1.5)
+	if math.Abs(st.Spec.Scale-1.5) > 0.01 {
+		t.Fatalf("expected pinch 1.5x scale, got %.4f", st.Spec.Scale)
+	}
+	if !st.ShowBadge || st.BadgeText != "150%" {
+		t.Fatalf("expected zoom badge 150%%, got show=%v text=%q", st.ShowBadge, st.BadgeText)
+	}
+	newRatio := st.Spec.Scale / 1.0
+	gotAnchorX := st.Spec.ScreenRect.X + cursorX*newRatio
+	gotAnchorY := st.Spec.ScreenRect.Y + cursorY*newRatio
+	if math.Abs(gotAnchorX-anchorScreenX) > 0.5 || math.Abs(gotAnchorY-anchorScreenY) > 0.5 {
+		t.Fatalf("pinch anchor drifted: want (%.2f, %.2f), got (%.2f, %.2f)", anchorScreenX, anchorScreenY, gotAnchorX, gotAnchorY)
+	}
+
+	// 2. Pinch zoom-out and lower/upper clamping (0.10..5.00).
+	for i := 0; i < 12; i++ {
+		tester.Pinch(60, 45, 2.0)
+	}
+	if math.Abs(st.Spec.Scale-5.0) > 1e-3 {
+		t.Fatalf("expected max scale clamp 5.00, got %.4f", st.Spec.Scale)
+	}
+	for i := 0; i < 20; i++ {
+		tester.Pinch(60, 45, 0.5)
+	}
+	if math.Abs(st.Spec.Scale-0.10) > 1e-3 {
+		t.Fatalf("expected min scale clamp 0.10, got %.4f", st.Spec.Scale)
+	}
+
+	// 3. Keyboard shortcuts Cmd+= / Cmd+- / Cmd+0.
+	tester.Key(ui.Cmd, ui.Key0)
+	if math.Abs(st.Spec.Scale-1.0) > 1e-3 {
+		t.Fatalf("expected Cmd+0 to reset scale to 1.0, got %.4f", st.Spec.Scale)
+	}
+	tester.Key(ui.Cmd, ui.KeyEqual)
+	if st.Spec.Scale <= 1.05 {
+		t.Fatalf("expected Cmd+= to zoom in above 1.0, got %.4f", st.Spec.Scale)
+	}
+	tester.Key(ui.Cmd, ui.KeyMinus)
+	if math.Abs(st.Spec.Scale-1.0) > 0.02 {
+		t.Fatalf("expected Cmd+- to zoom back near 1.0, got %.4f", st.Spec.Scale)
+	}
+
+	// 4. Stepless micro-scaling assertions (no fixed-gear snapping on pinch or wheel).
+	tester.Key(ui.Cmd, ui.Key0)
+	tester.Pinch(60, 45, 1.017)
+	if math.Abs(st.Spec.Scale-1.017) > 1e-4 {
+		t.Fatalf("expected stepless micro-pinch 1.017, got %.6f", st.Spec.Scale)
+	}
+	tester.Key(ui.Cmd, ui.Key0)
+	tester.Wheel(60, 45, 0, -4)
+	wantMicroWheel := math.Exp(4 * 0.0012)
+	if math.Abs(st.Spec.Scale-wantMicroWheel) > 1e-4 || st.Spec.Scale >= 1.015 {
+		t.Fatalf("expected stepless micro-wheel ~%.6f (<1.015), got %.6f", wantMicroWheel, st.Spec.Scale)
+	}
+	tester.Wheel(60, 45, 0, 4)
+	if math.Abs(st.Spec.Scale-1.0) > 1e-5 {
+		t.Fatalf("expected symmetric opposite wheel delta to return to 1.0, got %.6f", st.Spec.Scale)
+	}
+
+	// 5. Wheel scroll zoom + collapsed ignores wheel/pinch.
+	beforeWheel := st.Spec.Scale
+	tester.Wheel(60, 45, 0, -40)
+	if st.Spec.Scale <= beforeWheel {
+		t.Fatalf("expected upward wheel scroll to zoom in from %.3f, got %.3f", beforeWheel, st.Spec.Scale)
+	}
+	st.Spec.Collapsed = true
+	collapsedScale := st.Spec.Scale
+	tester.Pinch(28, 28, 1.5)
+	tester.Wheel(28, 28, 0, -40)
+	if math.Abs(st.Spec.Scale-collapsedScale) > 1e-4 {
+		t.Fatalf("expected collapsed pin to ignore pinch/wheel zoom, changed %.3f -> %.3f", collapsedScale, st.Spec.Scale)
+	}
+}
+
+func TestPrefsWindowLightDarkAndUpdates(t *testing.T) {
+	var savedCount int
+	var lastSaved core.Config
+	var lastAppearance core.AppearanceMode
+	var checkCalls int
+
+	st := NewPrefsState(PrefsActions{
+		AppVersion: "1.1.0",
+		LoadConfig: func() core.Config {
+			return core.DefaultConfig()
+		},
+		SaveConfig: func(cfg core.Config) error {
+			savedCount++
+			lastSaved = cfg
+			return nil
+		},
+		CheckPermissions: func() core.PermissionStatus {
+			return core.PermissionStatus{ScreenRecording: true, Accessibility: false}
+		},
+		OnAppearanceChange: func(mode core.AppearanceMode) {
+			lastAppearance = mode
+		},
+		CheckUpdates: func() (*core.UpdateInfo, error) {
+			checkCalls++
+			return &core.UpdateInfo{
+				CurrentVersion: "1.1.0",
+				LatestVersion:  "1.2.0",
+				TagName:        "v1.2.0",
+				ReleaseName:    "PinGo v1.2.0",
+				Notes:          "- Improved screenshot pipeline\n- Faster OCR",
+				HTMLURL:        "https://github.com/10166/pingo/releases/tag/v1.2.0",
+				DownloadURL:    "https://github.com/10166/pingo/releases/download/v1.2.0/PinGo-v1.2.0-arm64.dmg",
+				AssetName:      "PinGo-v1.2.0-arm64.dmg",
+				PublishedAt:    time.Date(2026, 12, 12, 12, 0, 0, 0, time.UTC),
+				HasUpdate:      true,
+				CheckedAt:      time.Now(),
+			}, nil
+		},
+	})
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		PrefsView(c, st, nil)
+	}, 740, 540)
+
+	// 1. Light mode default check (canvas pixel at right pane should be bright #f5f5f7).
+	tester.SetDark(false)
+	tester.Frame()
+	lightImg := tester.Image()
+	assertNonEmptyRGBA(t, "PrefsLight", lightImg)
+	lightBg := lightImg.RGBAAt(680, 480)
+
+	// 2. Dark mode adaptive check (canvas pixel at right pane should be dark #1d1d20).
+	tester.SetDark(true)
+	tester.Frame()
+	darkImg := tester.Image()
+	assertNonEmptyRGBA(t, "PrefsDark", darkImg)
+	darkBg := darkImg.RGBAAt(680, 480)
+
+	lightLum := int(lightBg.R) + int(lightBg.G) + int(lightBg.B)
+	darkLum := int(darkBg.R) + int(darkBg.G) + int(darkBg.B)
+	if lightLum <= darkLum+300 {
+		t.Fatalf("expected light mode background %v much brighter than dark mode %v", lightBg, darkBg)
+	}
+
+	// 3. Switch appearance segment to "深色" -> updates config and fires OnAppearanceChange + SaveConfig.
+	if err := tester.Click("深色"); err != nil {
+		t.Fatalf("Click 深色 failed: %v", err)
+	}
+	if st.Config.Appearance != core.AppearanceDark || lastAppearance != core.AppearanceDark || lastSaved.Appearance != core.AppearanceDark || savedCount == 0 {
+		t.Fatalf("expected appearance switch persisted: cfg=%q callback=%q saved=%q count=%d", st.Config.Appearance, lastAppearance, lastSaved.Appearance, savedCount)
+	}
+
+	// 4. Navigate across all tabs and trigger manual update check.
+	for _, tab := range []struct {
+		label string
+		id    string
+	}{
+		{"快捷键", prefsTabHotkeys},
+		{"导出", prefsTabExport},
+		{"权限", prefsTabPermissions},
+		{"更新与关于", prefsTabUpdates},
+	} {
+		if err := tester.Click(tab.label); err != nil {
+			t.Fatalf("Click tab %q failed: %v", tab.label, err)
+		}
+		if st.ActiveTab != tab.id {
+			t.Fatalf("expected ActiveTab=%q, got %q", tab.id, st.ActiveTab)
+		}
+		assertNonEmptyRGBA(t, "PrefsTab_"+tab.id, tester.Image())
+	}
+
+	if err := tester.Click("立即检查"); err != nil {
+		t.Fatalf("Click 立即检查 failed: %v", err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		tester.Frame()
+		if st.UpdateInfo != nil && st.UpdateInfo.HasUpdate && !st.CheckingUpdates {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if checkCalls != 1 || st.UpdateInfo == nil || !st.UpdateInfo.HasUpdate {
+		t.Fatalf("expected CheckUpdates called once with update found, calls=%d info=%+v err=%q", checkCalls, st.UpdateInfo, st.UpdateError)
+	}
+	assertNonEmptyRGBA(t, "PrefsUpdatesWithRelease", tester.Image())
+}
+
+func TestExportPrefsVisualCheck(t *testing.T) {
+	outDir := os.Getenv("PINGO_DUMP_PREFS_DIR")
+	if outDir == "" {
+		t.Skip("set PINGO_DUMP_PREFS_DIR to dump light/dark preferences screenshots")
+	}
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+
+	st := NewPrefsState(PrefsActions{
+		AppVersion: "1.1.0",
+		LoadConfig: func() core.Config {
+			cfg := core.DefaultConfig()
+			cfg.Export.Format = core.FormatJPEG
+			cfg.Update.LastCheckedAt = time.Date(2026, 12, 12, 18, 30, 0, 0, time.Local)
+			return cfg
+		},
+		CheckPermissions: func() core.PermissionStatus {
+			return core.PermissionStatus{ScreenRecording: true, Accessibility: false}
+		},
+	})
+	st.UpdateInfo = &core.UpdateInfo{
+		CurrentVersion: "1.1.0",
+		LatestVersion:  "1.2.0",
+		TagName:        "v1.2.0",
+		Notes:          "• 偏好设置支持跟随系统浅色/深色外观\n• 贴图支持鼠标滚轮与触控板双指捏合缩放\n• 支持 GitHub Release 自动与手动更新检测",
+		AssetName:      "PinGo-v1.2.0-arm64.dmg",
+		PublishedAt:    time.Date(2026, 12, 12, 10, 0, 0, 0, time.UTC),
+		HasUpdate:      true,
+	}
+
+	tester := ui.NewTester(func(c *ui.Context) {
+		PrefsView(c, st, nil)
+	}, 740, 540)
+
+	dump := func(name string, dark bool, tab string) {
+		st.ActiveTab = tab
+		tester.SetDark(dark)
+		tester.Frame()
+		f, err := os.Create(filepath.Join(outDir, name+".png"))
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tester.Image()); err != nil {
+			t.Fatalf("encode %s: %v", name, err)
+		}
+	}
+
+	dump("prefs_light_general", false, prefsTabGeneral)
+	dump("prefs_light_hotkeys", false, prefsTabHotkeys)
+	dump("prefs_light_export", false, prefsTabExport)
+	dump("prefs_light_updates", false, prefsTabUpdates)
+	dump("prefs_dark_general", true, prefsTabGeneral)
+	dump("prefs_dark_updates", true, prefsTabUpdates)
 }

@@ -140,6 +140,16 @@ func sanitizeConfig(cfg core.Config) core.Config {
 	if cfg.History.MaxEntries < 0 {
 		cfg.History.MaxEntries = def.History.MaxEntries
 	}
+	switch cfg.Appearance {
+	case core.AppearanceSystem, core.AppearanceLight, core.AppearanceDark:
+	default:
+		cfg.Appearance = core.AppearanceSystem
+	}
+	if cfg.Update.IntervalHours < 24 {
+		cfg.Update.IntervalHours = 24
+	} else if cfg.Update.IntervalHours > 720 {
+		cfg.Update.IntervalHours = 720
+	}
 	return cfg
 }
 

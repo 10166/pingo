@@ -86,4 +86,10 @@ func TestDefaultConfig(t *testing.T) {
 	if cfg.History.MaxEntries != 30 {
 		t.Fatalf("unexpected default max history entries: %d", cfg.History.MaxEntries)
 	}
+	if cfg.Appearance != AppearanceSystem {
+		t.Fatalf("unexpected default appearance: %q", cfg.Appearance)
+	}
+	if !cfg.Update.AutoCheck || cfg.Update.IntervalHours != 24 {
+		t.Fatalf("unexpected default update config: %+v", cfg.Update)
+	}
 }

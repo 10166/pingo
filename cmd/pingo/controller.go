@@ -76,10 +76,14 @@ type AppController struct {
 	scrollPaused atomic.Bool
 	scrollActive atomic.Bool
 
-	// Hotkeys
+	// Hotkeys & updates
 	registeredHotkeys []string
 	pinSeq            atomic.Uint64
 	tray              *mygo.Tray
+	updater           *app.UpdateChecker
+	latestUpdate      *core.UpdateInfo
+	updateChecking    atomic.Bool
+	updateCancel      context.CancelFunc
 }
 
 func runOnUI(fn func()) {
@@ -122,6 +126,7 @@ func NewAppController(
 		stitcher:    stitch.NewRollingStitcher(),
 		docAdapter:  newAnnotateDocAdapter(),
 		toastCtrl:   ui.NewToastController(),
+		updater:     app.NewUpdateChecker(appVersion),
 	}
 
 	overlayActions := ui.OverlayActions{
@@ -203,6 +208,10 @@ func NewAppController(
 			}
 			return paths[0], nil
 		},
+		OnAppearanceChange: applyThemeSource,
+		CheckUpdates:       ctrl.CheckUpdatesManual,
+		OpenURL:            mygo.Shell.OpenExternal,
+		AppVersion:         appVersion,
 	}
 	ctrl.prefsWin = ui.NewPrefsWindowController(prefsActions)
 
@@ -239,19 +248,32 @@ func (c *AppController) Start() {
 	primary := c.primaryLogicalDisplay()
 	c.overlayCtrl.Prewarm(primary)
 
+	applyThemeSource(c.loadConfig().Appearance)
 	c.setupAppMenu()
 	c.setupTray()
 	c.registerHotkeys(c.cfg.Hotkeys)
+	c.startAutoUpdateLoop()
 }
 
 func (c *AppController) setupAppMenu() {
 	icons := loadMenuIcons()
 	cfg := c.loadConfig()
+	c.mu.Lock()
+	latest := c.latestUpdate
+	c.mu.Unlock()
+	updateLabel := "检查更新..."
+	if latest != nil && latest.HasUpdate && latest.TagName != "" {
+		updateLabel = fmt.Sprintf("发现新版本 %s...", latest.TagName)
+	}
+
 	appMenu := mygo.NewMenu([]*mygo.MenuItem{
 		{
 			Label: "PinGo",
 			Submenu: []*mygo.MenuItem{
 				{Label: "关于 PinGo", Role: mygo.RoleAbout, Icon: icons.info},
+				{Label: updateLabel, Icon: icons.update, Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+					c.handleMenuCheckUpdates()
+				}},
 				mygo.Separator(),
 				{Label: "偏好设置...", Accelerator: "CmdOrCtrl+,", Icon: icons.settings, Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 					c.prefsWin.Open()
@@ -312,6 +334,13 @@ func (c *AppController) setupAppMenu() {
 
 // Shutdown releases all active windows, global shortcuts, and capture resources.
 func (c *AppController) Shutdown() {
+	c.mu.Lock()
+	uc := c.updateCancel
+	c.updateCancel = nil
+	c.mu.Unlock()
+	if uc != nil {
+		uc()
+	}
 	c.cancelScrollCapture()
 	mygo.GlobalShortcut.UnregisterAll()
 	c.pinMgr.CloseAll()
@@ -435,6 +464,14 @@ func (c *AppController) buildTrayMenu() *mygo.Menu {
 			Icon:        icons.settings,
 			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
 				c.prefsWin.Open()
+			},
+		},
+		{
+			ID:    "check_updates",
+			Label: c.updateMenuLabel(),
+			Icon:  icons.update,
+			Click: func(_ *mygo.MenuItem, _ *mygo.Window) {
+				c.handleMenuCheckUpdates()
 			},
 		},
 		mygo.Separator(),
@@ -1362,6 +1399,7 @@ func (c *AppController) saveConfig(cfg core.Config) error {
 	c.mu.Lock()
 	c.cfg = cfg
 	c.mu.Unlock()
+	applyThemeSource(cfg.Appearance)
 	c.registerHotkeys(cfg.Hotkeys)
 	runOnUI(func() {
 		if c.tray != nil {
@@ -1372,6 +1410,164 @@ func (c *AppController) saveConfig(cfg core.Config) error {
 		}
 	})
 	return nil
+}
+
+func applyThemeSource(mode core.AppearanceMode) {
+	switch mode {
+	case core.AppearanceLight:
+		mygo.Theme.SetSource(mygo.ThemeLight)
+	case core.AppearanceDark:
+		mygo.Theme.SetSource(mygo.ThemeDark)
+	default:
+		mygo.Theme.SetSource(mygo.ThemeSystem)
+	}
+}
+
+func (c *AppController) updateMenuLabel() string {
+	c.mu.Lock()
+	latest := c.latestUpdate
+	c.mu.Unlock()
+	if latest != nil && latest.HasUpdate && latest.TagName != "" {
+		return fmt.Sprintf("发现新版本 %s...", latest.TagName)
+	}
+	return "检查更新..."
+}
+
+func (c *AppController) startAutoUpdateLoop() {
+	c.mu.Lock()
+	if c.updateCancel != nil {
+		c.updateCancel()
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	c.updateCancel = cancel
+	c.mu.Unlock()
+
+	go func() {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(15 * time.Second):
+		}
+		_, _ = c.checkUpdatesAuto(ctx)
+
+		ticker := time.NewTicker(1 * time.Hour)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				_, _ = c.checkUpdatesAuto(ctx)
+			}
+		}
+	}()
+}
+
+// CheckUpdatesManual runs an immediate GitHub Release check bypassing the auto-check interval.
+func (c *AppController) CheckUpdatesManual() (*core.UpdateInfo, error) {
+	if c.updater == nil {
+		return nil, errors.New("update checker unavailable")
+	}
+	if !c.updateChecking.CompareAndSwap(false, true) {
+		c.mu.Lock()
+		latest := c.latestUpdate
+		c.mu.Unlock()
+		return latest, nil
+	}
+	defer c.updateChecking.Store(false)
+
+	if c.prefsWin != nil {
+		c.prefsWin.SetCheckingUpdates(true)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+
+	info, err := c.updater.Check(ctx)
+	if err != nil {
+		if c.prefsWin != nil {
+			c.prefsWin.SetUpdateResult(nil, err)
+		}
+		return nil, err
+	}
+	c.applyUpdateInfo(info, false)
+	return info, nil
+}
+
+func (c *AppController) checkUpdatesAuto(ctx context.Context) (*core.UpdateInfo, bool) {
+	if c.updater == nil {
+		return nil, false
+	}
+	cfg := c.loadConfig()
+	if !c.updater.ShouldAutoCheck(cfg.Update) {
+		return nil, false
+	}
+	if !c.updateChecking.CompareAndSwap(false, true) {
+		return nil, false
+	}
+	defer c.updateChecking.Store(false)
+
+	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	info, checked, err := c.updater.CheckIfDue(reqCtx, cfg.Update)
+	if !checked || err != nil {
+		return nil, false
+	}
+	c.applyUpdateInfo(info, true)
+	return info, true
+}
+
+func (c *AppController) applyUpdateInfo(info *core.UpdateInfo, notifyIfNew bool) {
+	if info == nil {
+		return
+	}
+	c.mu.Lock()
+	c.latestUpdate = info
+	c.cfg.Update.LastCheckedAt = info.CheckedAt
+	cfgCopy := c.cfg
+	c.mu.Unlock()
+
+	if c.configStore != nil {
+		_ = c.configStore.Save(cfgCopy)
+	}
+	if c.prefsWin != nil {
+		c.prefsWin.SetUpdateResult(info, nil)
+	}
+	runOnUI(func() {
+		if c.tray != nil {
+			c.tray.SetMenu(c.buildTrayMenu())
+		}
+		if mygo.App.IsReady() {
+			c.setupAppMenu()
+		}
+		if notifyIfNew && info.HasUpdate && info.TagName != cfgCopy.Update.SkippedTag {
+			c.showToast("发现新版本 "+info.TagName, "可在偏好设置中查看并下载更新", "info")
+		}
+	})
+}
+
+func (c *AppController) handleMenuCheckUpdates() {
+	go func() {
+		info, err := c.CheckUpdatesManual()
+		runOnUI(func() {
+			if err != nil {
+				c.showToast("检查更新失败", err.Error(), "warning")
+				if c.prefsWin != nil {
+					c.prefsWin.OpenTab("updates")
+				}
+				return
+			}
+			if info != nil && info.HasUpdate {
+				if c.prefsWin != nil {
+					c.prefsWin.OpenTab("updates")
+				}
+				return
+			}
+			c.showToast("当前已是最新版本", fmt.Sprintf("PinGo v%s", appVersion), "success")
+			if c.prefsWin != nil {
+				c.prefsWin.OpenTab("updates")
+			}
+		})
+	}()
 }
 
 func (c *AppController) saveImageToDisk(img *image.NRGBA, appName string) (string, error) {

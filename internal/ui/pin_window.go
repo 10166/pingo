@@ -5,6 +5,7 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/10166/pingo/internal/core"
 	"github.com/egoist/mygo"
@@ -19,6 +20,7 @@ type PinItemState struct {
 	win        *mygo.Window
 	ShowBadge  bool
 	BadgeText  string
+	BadgeSeq   uint64
 	Dragging   bool
 	DragStartX float64
 	DragStartY float64
@@ -315,6 +317,30 @@ func PinView(c *ui.Context, st *PinItemState, actions PinActions, onClose func()
 	c.OnWindowShortcut(ui.Cmd, ui.KeyO, func() {
 		triggerPinOCR(c, st, actions)
 	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyEqual, func() {
+		if !st.Spec.Collapsed {
+			applyCursorCenteredZoom(st, st.Spec.Scale*1.08, core.LogicalPoint{X: float64(w) / 2, Y: float64(h) / 2})
+			c.Invalidate()
+		}
+	})
+	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() {
+		if !st.Spec.Collapsed {
+			applyCursorCenteredZoom(st, st.Spec.Scale*1.08, core.LogicalPoint{X: float64(w) / 2, Y: float64(h) / 2})
+			c.Invalidate()
+		}
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() {
+		if !st.Spec.Collapsed {
+			applyCursorCenteredZoom(st, st.Spec.Scale/1.08, core.LogicalPoint{X: float64(w) / 2, Y: float64(h) / 2})
+			c.Invalidate()
+		}
+	})
+	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() {
+		if !st.Spec.Collapsed {
+			applyCursorCenteredZoom(st, 1.0, core.LogicalPoint{X: float64(w) / 2, Y: float64(h) / 2})
+			c.Invalidate()
+		}
+	})
 	c.OnWindowShortcut(ui.Cmd, ui.KeyC, func() {
 		if st.OCRActive && st.OCRSelectedText != "" {
 			c.WriteClipboard(st.OCRSelectedText)
@@ -473,19 +499,39 @@ func handlePinInput(c *ui.Context, st *PinItemState, actions PinActions, ev ui.I
 		st.OCRSelecting = false
 		return true
 
+	case ui.InputZoom:
+		if st.Spec.Collapsed {
+			return false
+		}
+		scale := float64(ev.Scale)
+		if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+			return false
+		}
+		if math.Abs(scale-1.0) < 1e-4 {
+			return true
+		}
+		factor := clampFloat(scale, 0.50, 2.00)
+		applyCursorCenteredZoom(st, st.Spec.Scale*factor, pt)
+		c.Invalidate()
+		return true
+
 	case ui.InputScroll:
 		if st.Spec.Collapsed {
 			return false
+		}
+		if ev.Momentum {
+			return true
 		}
 		// Option + Wheel adjusts opacity (10%..100%).
 		if ev.Mods&ui.Alt != 0 {
 			delta := -float64(ev.DY) * 0.004
 			if !ev.Precise {
-				delta = -float64(ev.DY) * 0.05
+				delta = -float64(ev.DY) * 0.00125
 			}
 			st.Spec.Opacity = clampFloat(st.Spec.Opacity+delta, 0.10, 1.0)
 			st.ShowBadge = true
 			st.BadgeText = fmt.Sprintf("透明度 %d%%", int(math.Round(st.Spec.Opacity*100)))
+			schedulePinBadgeHide(st)
 			if st.win != nil && !st.win.IsDestroyed() {
 				st.win.SetOpacity(st.Spec.Opacity)
 			}
@@ -493,14 +539,16 @@ func handlePinInput(c *ui.Context, st *PinItemState, actions PinActions, ev ui.I
 			return true
 		}
 
-		// Wheel zooms cursor-centered (10%..500%).
-		factor := 1.0 - float64(ev.DY)*0.003
-		if !ev.Precise {
-			if ev.DY < 0 {
-				factor = 1.08
-			} else if ev.DY > 0 {
-				factor = 0.92
-			}
+		if ev.DY == 0 {
+			return true
+		}
+
+		// Stepless continuous cursor-centered zoom (10%..500%) with zero fixed gear snapping.
+		var factor float64
+		if ev.Precise {
+			factor = math.Exp(clampFloat(-float64(ev.DY)*0.003, -0.30, 0.30))
+		} else {
+			factor = math.Exp(clampFloat(-float64(ev.DY)*0.0012, -0.25, 0.25))
 		}
 		applyCursorCenteredZoom(st, st.Spec.Scale*factor, pt)
 		c.Invalidate()
@@ -517,17 +565,43 @@ func applyCursorCenteredZoom(st *PinItemState, newScale float64, cursorLocal cor
 	}
 	newScale = clampFloat(newScale, 0.10, 5.00)
 	if math.Abs(newScale-oldScale) < 1e-4 {
+		st.ShowBadge = true
+		st.BadgeText = fmt.Sprintf("%d%%", int(math.Round(newScale*100)))
+		schedulePinBadgeHide(st)
 		return
 	}
-	ratio := newScale / oldScale
-	st.Spec.ScreenRect.X += cursorLocal.X * (1.0 - ratio)
-	st.Spec.ScreenRect.Y += cursorLocal.Y * (1.0 - ratio)
+	oldBounds := effectivePinBounds(st)
 	st.Spec.Scale = newScale
 	st.Spec.ScreenRect.W = st.BaseSize.W * newScale
 	st.Spec.ScreenRect.H = st.BaseSize.H * newScale
+	newBounds := effectivePinBounds(st)
+	ratioX := newBounds.W / maxFloat(1, oldBounds.W)
+	ratioY := newBounds.H / maxFloat(1, oldBounds.H)
+	st.Spec.ScreenRect.X += cursorLocal.X * (1.0 - ratioX)
+	st.Spec.ScreenRect.Y += cursorLocal.Y * (1.0 - ratioY)
 	st.ShowBadge = true
 	st.BadgeText = fmt.Sprintf("%d%%", int(math.Round(newScale*100)))
 	syncPinWindowBounds(st)
+	schedulePinBadgeHide(st)
+}
+
+func schedulePinBadgeHide(st *PinItemState) {
+	if st == nil || !mygo.App.IsReady() {
+		return
+	}
+	st.BadgeSeq++
+	seq := st.BadgeSeq
+	time.AfterFunc(1200*time.Millisecond, func() {
+		runOnUI(func() {
+			if st.BadgeSeq != seq {
+				return
+			}
+			st.ShowBadge = false
+			if st.win != nil && !st.win.IsDestroyed() {
+				st.win.Invalidate()
+			}
+		})
+	})
 }
 
 func syncPinWindowBounds(st *PinItemState) {
@@ -784,7 +858,7 @@ func buildPinContextMenu(c *ui.Context, m *ui.Menu, st *PinItemState, actions Pi
 			actions.OnStateChange(st.Spec)
 		}
 	}
-	if m.Item("重置缩放 (100%)").Chosen() {
+	if m.Item("重置缩放 (100%)").Shortcut(ui.Cmd, ui.Key0).Chosen() {
 		applyCursorCenteredZoom(st, 1.0, core.LogicalPoint{})
 		st.ShowBadge = false
 		c.Invalidate()
