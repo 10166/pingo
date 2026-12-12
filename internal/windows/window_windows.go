@@ -22,8 +22,6 @@ func (*desktop) RequestScreenRecording() bool { return true }
 
 func (*desktop) OpenPermissionSettings(string) error { return nil }
 
-func (*desktop) ElementAt(core.LogicalPoint) ([]core.UIElementInfo, error) { return nil, nil }
-
 func (d *desktop) CursorPosition() core.LogicalPoint {
 	defer perMonitor()()
 	var pt struct{ x, y int32 }

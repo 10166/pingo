@@ -8,8 +8,10 @@ import (
 	"image/color"
 	"math"
 	"os"
+	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/10166/pingo/internal/core"
 	"github.com/10166/pingo/internal/windows"
@@ -176,4 +178,43 @@ func TestLiveWindowsPinPixels(t *testing.T) {
 			t.Errorf("%d incorrect pixels, %d blurred", wrong, blur)
 		}
 	}
+}
+
+func TestLiveWindowsControlSnap(t *testing.T) {
+	if os.Getenv("PINGO_WINDOWS_LIVE") != "1" {
+		t.Skip("requires Windows desktop")
+	}
+	p, err := windows.NewPlatform()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Capturer.Close()
+	dll := syscall.NewLazyDLL("user32.dll")
+	var h uintptr
+	mygo.RunOnMain(func() {
+		class, _ := syscall.UTF16PtrFromString("BUTTON")
+		name, _ := syscall.UTF16PtrFromString("PinGo UIA")
+		h, _, err = dll.NewProc("CreateWindowExW").Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(name)), 0x90000000, 120, 120, 360, 180, 0, 0, 0, 0)
+	})
+	if h == 0 {
+		t.Fatal(err)
+	}
+	defer mygo.RunOnMain(func() { dll.NewProc("DestroyWindow").Call(h) })
+	scale := mygo.Screen.PrimaryDisplay().ScaleFactor
+	r := core.LogicalRect{X: 120 / scale, Y: 120 / scale, W: 360 / scale, H: 180 / scale}
+	pt := core.LogicalPoint{X: r.X + r.W/2, Y: r.Y + r.H/2}
+	probe := p.Inspector.(interface {
+		ElementAtForWindows(core.LogicalPoint, []core.WindowInfo) ([]core.UIElementInfo, error)
+	})
+	items, err := probe.ElementAtForWindows(pt, []core.WindowInfo{{ID: uint32(h), Bounds: r, IsOnScreen: true}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range items {
+		if v.Role == "AXButton" && v.Title == "PinGo UIA" && v.Bounds.Contains(pt) {
+			t.Logf("%+v", v)
+			return
+		}
+	}
+	t.Fatalf("no native button: %+v", items)
 }

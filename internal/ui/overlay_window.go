@@ -72,18 +72,20 @@ type OverlayState struct {
 	HasSelection bool
 
 	// Hover & Snap
-	Cursor          core.LogicalPoint
-	HasCursor       bool
-	SnapCandidates  []SnapCandidate
-	SnapIndex       int
-	LastAXInspect   time.Time
-	LastAXPt        core.LogicalPoint
-	CachedAXElems   []core.UIElementInfo
-	Magnifier       *MagnifierSample
-	ColorFmt        ColorFormat
-	ShiftHeld       bool
-	OptionHeld      bool
-	DelayCountdownS int // >0 when 3s/5s delay timer is running
+	Cursor            core.LogicalPoint
+	HasCursor         bool
+	SnapCandidates    []SnapCandidate
+	SnapIndex         int
+	inspectGeneration uint64
+	inspectPending    bool
+	LastAXInspect     time.Time
+	LastAXPt          core.LogicalPoint
+	CachedAXElems     []core.UIElementInfo
+	Magnifier         *MagnifierSample
+	ColorFmt          ColorFormat
+	ShiftHeld         bool
+	OptionHeld        bool
+	DelayCountdownS   int // >0 when 3s/5s delay timer is running
 
 	// Drag state
 	DragMode       string // "", "select", "move_sel", "resize_sel", "draw", "move_ann"
@@ -189,6 +191,8 @@ func (st *OverlayState) ClearSessionData() {
 	st.Selection = core.LogicalRect{}
 	st.SnapCandidates = nil
 	st.SnapIndex = 0
+	st.inspectGeneration++
+	st.inspectPending = false
 	st.LastAXInspect = time.Time{}
 	st.LastAXPt = core.LogicalPoint{}
 	st.CachedAXElems = nil
@@ -384,6 +388,9 @@ func (oc *OverlayController) BeginSessionAt(display core.DisplayInfo, windows []
 		}
 		win.Show()
 		win.Focus()
+		if isWindows && st.uiCtx != nil {
+			st.requestControls(cursorLocal)
+		}
 		if oc.levelBridge != nil {
 			_ = oc.levelBridge.ElevateToOverlay(win.NativeHandle())
 		}
@@ -897,6 +904,42 @@ func overlayBounds(st *OverlayState) core.LogicalRect {
 	return st.displayLocalBounds()
 }
 
+// Coalesce pointer motion into one background inspection. Only apply a
+// result to the same session and location that requested it.
+func (st *OverlayState) requestControls(pt core.LogicalPoint) {
+	inspect := st.Actions.OnInspectElements
+	if inspect == nil || st.inspectPending || st.uiCtx == nil {
+		return
+	}
+	st.inspectPending = true
+	st.LastAXInspect = time.Now()
+	st.LastAXPt = pt
+	generation, c := st.inspectGeneration, st.uiCtx
+	go func() {
+		elems := inspect(pt)
+		c.Post(func() {
+			if generation != st.inspectGeneration {
+				return
+			}
+			st.inspectPending = false
+			if st.HasSelection || st.DragMode != "" {
+				return
+			}
+			if st.Cursor != pt {
+				st.requestControls(st.Cursor)
+				return
+			}
+			st.CachedAXElems = elems
+			var wins []core.WindowInfo
+			if st.Actions.OnInspectWindows != nil {
+				wins = st.Actions.OnInspectWindows()
+			}
+			st.RebuildSnapCandidates(st.Display, wins, elems, pt)
+			st.Touch()
+		})
+	}()
+}
+
 // rebuildSnapAt refreshes the snap candidates under pt, throttling the control inspection.
 func (st *OverlayState) rebuildSnapAt(pt core.LogicalPoint) {
 	if st.Actions.OnInspectWindows == nil && st.Actions.OnInspectElements == nil {
@@ -905,10 +948,14 @@ func (st *OverlayState) rebuildSnapAt(pt core.LogicalPoint) {
 	elems := st.CachedAXElems
 	movedDist := math.Hypot(pt.X-st.LastAXPt.X, pt.Y-st.LastAXPt.Y)
 	if st.Actions.OnInspectElements != nil && (time.Since(st.LastAXInspect) >= 25*time.Millisecond || movedDist >= 12) {
-		elems = st.Actions.OnInspectElements(pt)
-		st.CachedAXElems = elems
-		st.LastAXInspect = time.Now()
-		st.LastAXPt = pt
+		if isWindows && st.uiCtx != nil {
+			st.requestControls(pt)
+		} else {
+			elems = st.Actions.OnInspectElements(pt)
+			st.CachedAXElems = elems
+			st.LastAXInspect = time.Now()
+			st.LastAXPt = pt
+		}
 	}
 	var wins []core.WindowInfo
 	if st.Actions.OnInspectWindows != nil {

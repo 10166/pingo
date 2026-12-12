@@ -592,7 +592,7 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 	cursorLocal := capture.LogicalPointToDisplayLocal(activeDisp, cursor)
 	windows, _ := c.platform.Inspector.ListVisibleWindows()
 	var elems []core.UIElementInfo
-	if c.perms.CanSnapUIElements() {
+	if runtime.GOOS != "windows" && c.perms.CanSnapUIElements() {
 		elems = c.inspectElementsAt(cursor, windows)
 	}
 
