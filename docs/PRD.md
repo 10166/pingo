@@ -1,14 +1,14 @@
-# 产品需求文档（PRD）：PinGo — 基于 MyGo 的 macOS 极速轻量原生截图与贴图工具
+# 产品需求文档（PRD）：PinGo — 基于 MyGo 的 macOS 与 Windows 原生截图与贴图工具
 
 | 文档属性 | 内容 |
 | :--- | :--- |
 | **项目名称** | **PinGo**（开源仓库 / 命令名：`pingo`） |
-| **文档版本** | **v1.2（性能极限升级版：< 16 ms 亚帧级唤起）** |
-| **撰写日期** | 2026-12-12 |
-| **目标平台** | **macOS 14.0（Sonoma）及以上**（Apple Silicon `arm64` 优先，兼容 Universal Binary） |
-| **核心技术栈** | **MyGo** (`github.com/egoist/mygo`) + **MyGo Native UI** (`package ui`, Metal GPU 原生渲染) + **100% 纯 Go（`CGO_ENABLED=0`，零伴生 `.dylib`）** `ebitengine/purego` / `purego/objc` 裸调 macOS Objective-C Runtime & C Frameworks |
-| **开源与分发** | 开源项目（推荐 MIT License），通过 **`.dmg` 磁盘镜像**发布（GitHub Releases，后续可同步 Homebrew Cask） |
-| **产品定位** | 极低内存占用（待机 ≤ 20 MB，零 WKWebView 负担）+ 极高响应速度（< 16 ms 单帧瞬开）+「截图 → 标注 → 超级贴图 → 离线 OCR → 滚动长截图」完整闭环的 macOS 原生效率工具 |
+| **文档版本** | v1.3（双平台适配） |
+| **更新日期** | 2026-12-13 |
+| **目标平台** | macOS 14+（arm64 / amd64），Windows 10 2004+ 与 Windows 11（x64） |
+| **核心技术栈** | MyGo v1.0.0-beta.12 Native UI，CGO_ENABLED=0。macOS 使用 purego / Objective-C，Windows 使用 Win32、COM 和 WinRT |
+| **开源与分发** | MIT，GitHub Releases 分发 DMG、Windows NSIS 安装程序和便携 ZIP |
+| **产品定位** | 极低内存占用（待机 ≤ 20 MB，零 WKWebView 负担）+ 极高响应速度（< 16 ms 单帧瞬开）+「截图 → 标注 → 超级贴图 → 离线 OCR → 滚动长截图」完整闭环的双平台原生效率工具 |
 
 ---
 
@@ -32,7 +32,7 @@
 
 | 评估维度 | **PixPin** | **Snipaste** | **Shottr** | **CleanShot X** | **PinGo（本产品目标）** |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **平台定位** | 跨平台（Win / macOS） | 跨平台（Win / macOS） | macOS 原生（Apple Silicon 极致优化） | macOS 独占（商业套件） | **macOS 14+ 原生（MyGo + Metal）** |
+| **平台定位** | 跨平台（Win / macOS） | 跨平台（Win / macOS） | macOS 原生（Apple Silicon 极致优化） | macOS 独占（商业套件） | **macOS 和 Windows 原生界面** |
 | **定价模式** | 基础免费 / 高级识别 Pro 订阅 | 基础免费 / Pro 付费 | 基础免费 / ~$12 Pro | ~$35 买断 + 云服务订阅 | **完全免费开源（MIT，`.dmg` 分发）** |
 | **体积与内存** | 较轻量，随功能增多有所上升 | 极低内存，非常克制 | **极小体积与几乎零待机内存** | 体积较大（200MB+），内存偏重 | **包体 ≤ 15 MB，待机 ≤ 20 MB** |
 | **唤起速度** | 快 | 极快 | **毫秒级秒开** | 较快 | **< 16 ms（单帧瞬开）** |
@@ -53,6 +53,8 @@ PinGo 不做“大而全的录屏云存储套件”，而是精准切入**「Sho
 ---
 
 ## 2. 产品目标与硬性性能指标（SLA）
+
+下表保留 macOS 验收基准。Windows 使用相同目标作对照，工作集、桌面读回及帧回调的统计口径和差距见 [Windows 实测记录](windows-performance.md)。
 
 以下指标作为 v1.0 完整版工程验收红线（以 Apple Silicon M 系列 Mac、16GB 统一内存、双屏 4K Retina 环境下压测为准）：
 
@@ -320,7 +322,7 @@ flowchart TD
 
 ### 5.5 Phase 0 / M0 关键技术验证清单
 
-> **当前环境状态**：经检查，本机为 macOS（`ProductVersion 27.2.1`，Apple Silicon `arm64`），系统 `PATH` 中尚未安装 `go` 与 `mygo` CLI。启动 M0 前需先完成 Go（`darwin/arm64`）与 MyGo 工具链安装。
+> 工具链按 go.mod 锁定。Windows 实机验证与 macOS 交叉编译分开记录，macOS 实机验收待补。
 
 进入正式业务编码前，先用 3~5 天完成 M0 技术验证 PoC，逐一消除以下风险：
 
@@ -390,3 +392,11 @@ pingo/
    - **正式发布（持 Apple Developer ID 证书）**：执行 `codesign --deep --force --options runtime` 开启 Hardened Runtime 并提交 `xcrun notarytool` 公证及 `stapler` 装订，确保用户下载 `.dmg` 双击即用无拦截。
    - **开源本地构建 / 无付费证书阶段**：执行 Ad-hoc 签名（`codesign -s - --deep --force PinGo.app`），并在开源 `README.md` 附带首次运行权限说明（如移除隔离属性或右键打开指引）。
 4. **制作 `.dmg` 磁盘镜像**：创建包含 `PinGo.app` 与 `/Applications` 软链接的临时目录，使用 `hdiutil create -volname "PinGo" -ov -format UDZO PinGo-v1.0-arm64.dmg` 生成高压缩只读 `.dmg` 发布包。
+
+## 8. Windows 适配决策（2026-12-13）
+
+- Windows 从托盘访问所有操作，默认 Alt+1 至 Alt+4 分别对应截图、贴图、OCR、长截图，Alt+Shift+H/P 隐藏或显示贴图、解除全部穿透。应用内主修饰键为 Ctrl。macOS 保持原菜单与键位。
+- 显示器布局与 MyGo 的 DIP 换算一致。活动屏幕优先使用 DXGI 读取，失败回退 GDI。仅在确认覆盖层已排除于捕获时并行展开，退出后释放帧和空闲窗口表面。
+- 窗口按 Win32 层级排序。UI Automation 在独立线程上查询，限制深度、节点数和等待时间，超时保留窗口吸附。系统 OCR 优先简体中文、繁体中文、英文，设置页展示已安装语言。条码用 gozxing 本地解析。
+- 配置保存在系统用户配置目录。开机启动使用当前用户 Run 项并尊重任务管理器禁用状态。更新器优先本机架构，macOS 保留 arm64 / amd64 文件名并兼容通用 DMG，Windows 优先安装程序。
+- 本轮交付未签名 Windows x64 安装程序和便携版。暂不覆盖 Linux、Windows arm64 实机、签名与 CI。macOS 性能及权限路径由 Mac 实机另验。

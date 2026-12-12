@@ -1,15 +1,15 @@
 # PinGo
 
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple)](https://www.apple.com/macos/)
-[![Arch](https://img.shields.io/badge/Arch-Apple%20Silicon%20(arm64)-0071C5)](https://github.com/10166/pingo/releases)
+[![Windows](https://img.shields.io/badge/Windows-10%202004%2B%20%7C%2011%20x64-0078D4)](https://github.com/10166/pingo/releases)
 [![Go](https://img.shields.io/badge/Go-1.27.5%20(CGO__ENABLED%3D0)-00ADD8?logo=go)](https://go.dev/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 [![Release](https://img.shields.io/github/v/release/10166/pingo)](https://github.com/10166/pingo/releases)
 
-基于 **MyGo**（纯 Go `CGO_ENABLED=0` + Metal 原生 UI）打造的 macOS 14+ 极速轻量原生截图、超级贴图与离线 OCR 工具。
+PinGo 是适用于 macOS 14+ 和 Windows 10（2004 及以上）/ 11 x64 的截图、标注、贴图与离线 OCR 工具。
 
-- **极致轻快**：无 WKWebView / Electron 运行时，零 CGO、零伴生 `.dylib`（仅链接 macOS 系统框架）；菜单栏纯驻留（无 Dock 图标）。
-- **核心闭环**：智能窗口/控件吸附截图 → 就地矢量标注 → 超级贴图（鼠标穿透、透明度、滚轮缩放、贴图内划词复制）→ Apple Vision 离线 OCR 与二维码解析 → 滚动长截图。
+- 使用 MyGo v1.0.0-beta.12 原生界面，`CGO_ENABLED=0`，无需 WebView。macOS 从菜单栏操作，Windows 从系统托盘操作。
+- **核心闭环**：智能窗口/控件吸附截图 → 就地矢量标注 → 超级贴图（鼠标穿透、透明度、滚轮缩放、贴图内划词复制）→ 离线 OCR 与二维码解析 → 滚动长截图。
 - **100% 本地离线**：所有截图、标注、OCR 识别与历史记录均在本地运行，不依赖任何云端服务，MIT 协议开源。
 
 ---
@@ -17,6 +17,7 @@
 ## 核心特性
 
 ### 1. 智能截图
+- **Windows** 通过 DXGI 读取桌面，支持 HDR 桌面映射到 sRGB。无法使用时回退到 GDI。Win32 提供窗口边界，UI Automation 异步识别控件。
 - **ScreenCaptureKit 零拷贝冻屏**：基于 macOS 14+ `ScreenCaptureKit` + `IOSurface` 捕捉活动屏幕与多显示器画面。
 - **双层边界智能吸附**：结合 `CGWindowList` 窗口边界与 `Accessibility` UI 控件识别（按钮、输入框、侧边栏等），鼠标悬停自动高亮吸附。
 - **像素级放大镜与取色器**：实时展示 11×11 像素网格、坐标与选区尺寸，支持 `HEX` / `RGB` / `HSL` 色值复制。
@@ -32,7 +33,8 @@
 - 支持鼠标滚轮及触控板**双指捏合缩放**（`10%`–`500%`，光标为中心锚点，亦支持 `Cmd+=` / `Cmd+-` / `Cmd+0`）、`Option+滚轮` 透明度调节、**鼠标穿透（Click-Through）**与全局一键显示/隐藏、一键解除全部穿透。
 - **贴图内直接划词复制**：在悬浮贴图上按 `Cmd+O` 触发本地 OCR 后，可直接在贴图上拖选文字并 `Cmd+C` 复制；也支持将贴图重新送回标注模式二次编辑。
 
-### 4. Apple Vision 离线 OCR 与条码识别
+### 4. 离线 OCR 与条码识别
+- Windows 使用系统 OCR 和 gozxing。打开设置中的「OCR 语言」查看可用语言，优先简体中文、繁体中文、英文。缺少语言时请在 Windows 语言选项中安装对应的 OCR 组件。
 - 通过 `purego/objc` 直接调用 macOS 原生 `Vision.framework`（Neural Engine 加速），无需下载任何额外 OCR 模型文件。
 - 支持文字段落智能排版合并、二维码/条形码解析，截图选区与贴图内均可即时识别并复制文本。
 
@@ -41,16 +43,22 @@
 
 ### 6. 本地历史、原生偏好设置与自动更新
 - 内置低内存占用磁盘 LRU 截图历史记录（默认保留最近 30 条，面板关闭时零内存驻留）。
-- 原生 macOS 风格双栏偏好设置界面，默认跟随系统浅色 / 深色外观（亦支持手动锁定浅色或深色），集中管理快捷键、保存目录、命名模板、导出格式、权限自检与开机自启。
+- 原生双栏偏好设置界面，默认跟随系统浅色 / 深色外观（亦支持手动锁定浅色或深色），集中管理快捷键、保存目录、命名模板、导出格式、权限自检与开机自启。
 - 内置 **GitHub Releases** 更新检测：支持按天 / 每 3 天 / 每周静默自动检查新版本（严格控制请求频率），并支持随时手动立即检查与一键跳转下载。
 
 ---
 
 ## 安装与使用
 
-### 下载安装
+### Windows 安装与便携版
 
-1. 前往 [GitHub Releases](https://github.com/10166/pingo/releases) 下载最新的 `PinGo-v1.1.0-arm64.dmg`。
+从 [GitHub Releases](https://github.com/10166/pingo/releases) 选择对应版本。以 1.1.0 为例，运行 `pingo-setup-1.1.0-amd64.exe` 安装到当前用户，或解压 `PinGo-v1.1.0-windows-amd64.zip` 后运行 `PinGo.exe`。切换版本前从托盘退出旧版，避免占用全局快捷键。便携版也会在用户配置目录保存设置。
+
+Windows 构建未签名，SmartScreen 可能提示未知发布者。请核实来源和文件名，来源不明时取消运行。
+
+### macOS 下载安装
+
+1. 前往 [GitHub Releases](https://github.com/10166/pingo/releases) 下载对应架构的 DMG（`arm64` 或 `amd64`）。更新器也兼容通用 DMG。
 2. 双击打开 DMG 镜像，将 **`PinGo.app`** 拖入 **`Applications`** 文件夹。
 
 ### Gatekeeper 与权限说明
@@ -69,16 +77,16 @@
 
 ### 全局快捷键（可在偏好设置中自定义）
 
-| 快捷键 | 功能 |
-| :--- | :--- |
-| `Control + 1` | 智能截图 |
-| `Control + 2` | 剪贴板图片悬浮贴图 |
-| `Control + 3` | 快捷文字识别（OCR） |
-| `Control + 4` | 滚动长截图 |
-| `Control + Shift + H` | 显示 / 隐藏全部贴图 |
-| `Control + Shift + P` | 解除全部贴图鼠标穿透 |
-| `Cmd + Y` | 打开截图历史（菜单栏 / 应用内） |
-| `Cmd + ,` | 打开偏好设置（菜单栏 / 应用内） |
+| macOS | Windows | 功能 |
+| :--- | :--- | :--- |
+| `Control + 1` | `Alt + 1` | 智能截图 |
+| `Control + 2` | `Alt + 2` | 剪贴板图片悬浮贴图 |
+| `Control + 3` | `Alt + 3` | 快捷文字识别（OCR） |
+| `Control + 4` | `Alt + 4` | 滚动长截图 |
+| `Control + Shift + H` | `Alt + Shift + H` | 显示 / 隐藏全部贴图 |
+| `Control + Shift + P` | `Alt + Shift + P` | 解除全部贴图鼠标穿透 |
+
+Windows 从托盘打开历史与设置。macOS 应用菜单快捷键为 `Cmd + Y` 和 `Cmd + ,`。下表中 Windows 使用 `Ctrl` 对应 `Cmd`、`Alt` 对应 `Option`、`Enter` 对应 `Return`。
 
 ### 截图覆盖层快捷键
 
@@ -86,7 +94,7 @@
 | :--- | :--- |
 | `Return` / 双击选区 | 复制截图到剪贴板并退出 |
 | `Cmd + S` | 保存截图到文件 |
-| `P` / `Cmd + T` / `Ctrl + T` / `Ctrl + 2` | 原地生成悬浮贴图 |
+| `P` / `Cmd + T` / `Ctrl + T` / `Ctrl + 2`（Windows 用 `Alt + 2`） | 原地生成悬浮贴图 |
 | `Cmd + O` | 对当前选区执行离线 OCR 识别 |
 | `C` | 复制当前光标像素色值 |
 | `↑` `↓` `←` `→` | `1px` 移动选区位置 |
@@ -114,14 +122,15 @@
 ├── cmd/pingo/          # 应用入口、菜单栏托盘、全局热键与主控制器装配
 ├── internal/
 │   ├── core/           # 零外部依赖的共享契约、几何、配置与核心数据结构
+│   ├── windows/        # Win32、DXGI、UI Automation 与 WinRT OCR
 │   ├── macos/          # 基于 purego/objc 裸调 ScreenCaptureKit / Vision / CG / AX / Metal
 │   ├── capture/        # 多屏调度、窗口/控件吸附排序、放大镜与取色
 │   ├── stitch/         # 滚动长截图帧差分特征匹配与纵向拼接引擎
 │   ├── annotate/       # 非破坏性矢量标注文档、栅格化合图与 PNG/JPEG/WebP 编码
 │   ├── ocr/            # OCR 段落智能合并与贴图划词定位缓存
 │   ├── app/            # 状态机、配置持久化、权限协调与磁盘 LRU 历史记录
-│   └── ui/             # 基于 MyGo Native UI (Metal) 的覆盖层、工具栏、贴图与设置界面
-├── scripts/            # 自动化构建 .app 与 .dmg 磁盘镜像脚本
+│   └── ui/             # 基于 MyGo Native UI 的覆盖层、工具栏、贴图与设置界面
+├── scripts/            # macOS 与 Windows 打包脚本
 ├── assets/             # 应用图标与 DMG 背景资源
 └── docs/
     └── PRD.md          # 产品需求与架构规格文档
@@ -133,10 +142,20 @@
 
 ### 环境要求
 
-- **系统**：macOS 14.0（Sonoma）及以上，Apple Silicon（`arm64`）
-- **Go**：Go 1.24+（`go.mod` 当前使用 `1.27.5`）
+- macOS 14+ 或 Windows 10 2004+ / 11 x64
+- Go 1.27.5，执行 `make` 还需 GNU Make 和 sh（Windows 可使用 Git for Windows）。
 
-### 校验与打包
+### Windows 打包（PowerShell）
+
+```powershell
+$env:CGO_ENABLED = "0"
+make verify
+.\scripts\build-windows.ps1
+```
+
+脚本生成图标后调用 `go tool mygo build`，在 `dist/windows-amd64/` 输出 NSIS 安装程序、GUI 可执行文件和 ZIP。实机验证命令及性能结果见 [Windows 性能报告](docs/windows-performance.md)。
+
+### macOS 校验与打包
 
 ```zsh
 # 全量约束检查（零 CGO / 零 WebView）+ go vet + 单元测试 + 编译 + otool 动态库检查
@@ -151,4 +170,5 @@ make dmg
 ## 相关文档与开源协议
 
 - [产品需求文档（docs/PRD.md）](docs/PRD.md)
+- 感谢 [gozxing](https://github.com/makiuchi-d/gozxing) 提供纯 Go 条码识别。其 MIT 许可及原版 ZXing 的 Apache-2.0 许可见[随附声明](cmd/pingo/gozxing-LICENSE.txt)，Windows 可执行文件也可通过 `PinGo.exe -notices | Out-String` 输出。
 - 本项目基于 [MIT License](LICENSE) 开源。
