@@ -3,6 +3,7 @@ dist/
 build/
 *.app/
 *.dmg
+*.exe
 *.pkg
 *.zip
 *.test
