@@ -1,0 +1,557 @@
+package stitch
+
+import (
+	"bytes"
+	"errors"
+	"image"
+	"image/color"
+	"runtime"
+	"testing"
+
+	"github.com/10166/pingo/internal/core"
+)
+
+// makeSyntheticDocument creates a rich, non-repeating scrollable image of width x totalHeight
+// simulating a webpage or chat log with colored cards, text-like glyphs, and dividers.
+func makeSyntheticDocument(width, totalHeight int) *image.NRGBA {
+	img := image.NewNRGBA(image.Rect(0, 0, width, totalHeight))
+	for y := 0; y < totalHeight; y++ {
+		bg := uint8(245 - (y%40)/4)
+		rowBlock := y / 36
+		isDivider := (y % 36) == 35
+		for x := 0; x < width; x++ {
+			var r, g, b uint8 = bg, bg, bg
+			if isDivider {
+				r, g, b = 210, 214, 220
+			} else {
+				// Unique per-block badge & pseudo-text lines so rows are distinguishable.
+				if x >= 16 && x < 40 && (y%36) >= 6 && (y%36) < 28 {
+					r = uint8((rowBlock*53 + 40) % 230)
+					g = uint8((rowBlock*97 + 70) % 230)
+					b = uint8((rowBlock*131 + 110) % 230)
+				} else if x >= 52 && x < width-24 && (y%36) >= 8 && (y%36) < 26 {
+					// Pseudo-text characters with unique bit-pattern per rowBlock & y.
+					lineLen := 100 + ((rowBlock * 37) % (width - 160))
+					if x < 52+lineLen {
+						v := ((x * 13) ^ (y * 29) ^ (rowBlock * 17)) & 0x07
+						if v < 3 && (y%6) < 4 {
+							r, g, b = 35, 42, 54
+						}
+					}
+				}
+			}
+			img.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})
+		}
+	}
+	return img
+}
+
+// renderViewport extracts a viewport frame from docBody at scrollY and optionally overlays
+// a sticky header (top headerH rows) and sticky footer (bottom footerH rows).
+func renderViewport(docBody *image.NRGBA, scrollY, viewW, viewH, headerH, footerH int) *image.NRGBA {
+	frame := image.NewNRGBA(image.Rect(0, 0, viewW, viewH))
+	bodyH := viewH - headerH - footerH
+
+	// Sticky top header.
+	for y := 0; y < headerH; y++ {
+		for x := 0; x < viewW; x++ {
+			c := color.NRGBA{R: 32, G: 38, B: 48, A: 255}
+			if y == headerH-1 {
+				c = color.NRGBA{R: 60, G: 130, B: 246, A: 255}
+			} else if x >= 16 && x < 80 && y >= 12 && y < headerH-12 {
+				c = color.NRGBA{R: 235, G: 240, B: 248, A: 255}
+			}
+			frame.SetNRGBA(x, y, c)
+		}
+	}
+
+	// Scrolling body slice.
+	for y := 0; y < bodyH; y++ {
+		srcY := scrollY + y
+		srcOff := docBody.PixOffset(0, srcY)
+		dstOff := frame.PixOffset(0, headerH+y)
+		copy(frame.Pix[dstOff:dstOff+viewW*4], docBody.Pix[srcOff:srcOff+viewW*4])
+	}
+
+	// Sticky bottom footer.
+	for i := 0; i < footerH; i++ {
+		y := headerH + bodyH + i
+		for x := 0; x < viewW; x++ {
+			c := color.NRGBA{R: 24, G: 28, B: 34, A: 255}
+			if i == 0 {
+				c = color.NRGBA{R: 90, G: 98, B: 112, A: 255}
+			} else if x >= viewW-90 && x < viewW-20 && i >= 8 && i < footerH-8 {
+				c = color.NRGBA{R: 46, G: 184, B: 114, A: 255}
+			}
+			frame.SetNRGBA(x, y, c)
+		}
+	}
+
+	return frame
+}
+
+func assertImagesEqual(t *testing.T, got, want *image.NRGBA) {
+	t.Helper()
+	if got.Bounds() != want.Bounds() {
+		t.Fatalf("image bounds mismatch: got %v want %v", got.Bounds(), want.Bounds())
+	}
+	if !bytes.Equal(got.Pix, want.Pix) {
+		for y := 0; y < got.Bounds().Dy(); y++ {
+			gRow := got.Pix[y*got.Stride : y*got.Stride+got.Bounds().Dx()*4]
+			wRow := want.Pix[y*want.Stride : y*want.Stride+want.Bounds().Dx()*4]
+			if !bytes.Equal(gRow, wRow) {
+				t.Fatalf("first pixel mismatch at row y=%d", y)
+			}
+		}
+	}
+}
+
+func TestStitchScrollNoStickyExactFidelity(t *testing.T) {
+	const w, viewH = 480, 400
+	steps := []int{0, 42, 115, 115, 250, 390, 560}
+	doc := makeSyntheticDocument(w, 1200)
+
+	s := NewRollingStitcher()
+	s.Reset(core.LogicalRect{X: 100, Y: 100, W: float64(w), H: float64(viewH)})
+	defer s.Release()
+
+	prevScroll := 0
+	for i, sy := range steps {
+		frame := renderViewport(doc, sy, w, viewH, 0, 0)
+		appended, err := s.PushFrame(frame)
+		if err != nil {
+			t.Fatalf("step %d (scrollY=%d) PushFrame failed: %v", i, sy, err)
+		}
+		if i == 0 {
+			if appended != viewH {
+				t.Fatalf("expected initial appended=%d, got %d", viewH, appended)
+			}
+		} else {
+			wantAppended := sy - prevScroll
+			if appended != wantAppended {
+				t.Fatalf("step %d expected appended=%d, got %d", i, wantAppended, appended)
+			}
+		}
+		prevScroll = sy
+	}
+
+	got, err := s.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+	wantHeight := steps[len(steps)-1] + viewH
+	want := image.NewNRGBA(image.Rect(0, 0, w, wantHeight))
+	copy(want.Pix, doc.Pix[:wantHeight*w*4])
+	assertImagesEqual(t, got, want)
+}
+
+func TestStitchStickyHeaderAndFooterExactFidelity(t *testing.T) {
+	const w, viewH = 500, 460
+	const headerH, footerH = 48, 36
+	bodyViewH := viewH - headerH - footerH // 376
+
+	docBody := makeSyntheticDocument(w, 1600)
+	scrollOffsets := []int{0, 64, 155, 290, 470, 595}
+
+	s := NewRollingStitcher()
+	s.Reset(core.LogicalRect{X: 0, Y: 0, W: float64(w), H: float64(viewH)})
+	defer s.Release()
+
+	var totalAppended int
+	for i, sy := range scrollOffsets {
+		frame := renderViewport(docBody, sy, w, viewH, headerH, footerH)
+		n, err := s.PushFrame(frame)
+		if err != nil {
+			t.Fatalf("step %d (sy=%d) failed: %v", i, sy, err)
+		}
+		totalAppended += n
+	}
+
+	if s.StickyHeaderHeight() != headerH {
+		t.Fatalf("expected sticky header %d, got %d", headerH, s.StickyHeaderHeight())
+	}
+	if s.StickyFooterHeight() != footerH {
+		t.Fatalf("expected sticky footer %d, got %d", footerH, s.StickyFooterHeight())
+	}
+
+	// Verify Preview() works mid-session and matches Finalize().
+	preview := s.Preview()
+	finalImg, err := s.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+	assertImagesEqual(t, preview, finalImg)
+
+	// Build exact expected image: 1 sticky header + stitched body + 1 sticky footer.
+	totalBodyH := scrollOffsets[len(scrollOffsets)-1] + bodyViewH
+	wantH := headerH + totalBodyH + footerH
+	if totalAppended != wantH {
+		t.Fatalf("sum(appended)=%d does not match expected height %d", totalAppended, wantH)
+	}
+
+	firstFrame := renderViewport(docBody, 0, w, viewH, headerH, footerH)
+	want := image.NewNRGBA(image.Rect(0, 0, w, wantH))
+	// Copy header once.
+	copy(want.Pix[:headerH*w*4], firstFrame.Pix[:headerH*w*4])
+	// Copy continuous ground-truth body.
+	copy(want.Pix[headerH*w*4:(headerH+totalBodyH)*w*4], docBody.Pix[:totalBodyH*w*4])
+	// Copy footer once.
+	footerStart := (viewH - footerH) * w * 4
+	copy(want.Pix[(headerH+totalBodyH)*w*4:], firstFrame.Pix[footerStart:])
+
+	assertImagesEqual(t, finalImg, want)
+}
+
+func TestStitchExcludeFooterOption(t *testing.T) {
+	const w, viewH = 400, 360
+	const headerH, footerH = 40, 30
+	bodyViewH := viewH - headerH - footerH
+
+	docBody := makeSyntheticDocument(w, 900)
+	s := NewRollingStitcher(WithIncludeFooter(false))
+	defer s.Release()
+
+	f0 := renderViewport(docBody, 0, w, viewH, headerH, footerH)
+	f1 := renderViewport(docBody, 100, w, viewH, headerH, footerH)
+
+	if _, err := s.PushFrame(f0); err != nil {
+		t.Fatalf("f0 failed: %v", err)
+	}
+	if _, err := s.PushFrame(f1); err != nil {
+		t.Fatalf("f1 failed: %v", err)
+	}
+	out, err := s.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+	wantH := headerH + bodyViewH + 100
+	if out.Bounds().Dy() != wantH {
+		t.Fatalf("expected height %d without footer, got %d", wantH, out.Bounds().Dy())
+	}
+}
+
+func TestStitchTooFastAndReverseScrollRecovery(t *testing.T) {
+	const w, viewH = 400, 320
+	doc := makeSyntheticDocument(w, 1200)
+
+	s := NewRollingStitcher(WithMinOverlapRows(24))
+	defer s.Release()
+
+	// Frame 0 at y=0, Frame 1 at y=100 (valid).
+	if _, err := s.PushFrame(renderViewport(doc, 0, w, viewH, 0, 0)); err != nil {
+		t.Fatalf("frame 0 failed: %v", err)
+	}
+	if _, err := s.PushFrame(renderViewport(doc, 100, w, viewH, 0, 0)); err != nil {
+		t.Fatalf("frame 1 failed: %v", err)
+	}
+
+	// Scroll too fast: jump from y=100 to y=410 (shift=310, overlap=10 < 24).
+	if _, err := s.PushFrame(renderViewport(doc, 410, w, viewH, 0, 0)); !errors.Is(err, ErrNoOverlap) {
+		t.Fatalf("expected ErrNoOverlap for fast scroll, got %v", err)
+	}
+
+	// Reverse scroll: go backward from y=100 to y=30.
+	if _, err := s.PushFrame(renderViewport(doc, 30, w, viewH, 0, 0)); !errors.Is(err, ErrReverseScroll) {
+		t.Fatalf("expected ErrReverseScroll for upward scroll, got %v", err)
+	}
+
+	// State must still be intact at y=100 so scrolling down to y=180 recovers seamlessly!
+	appended, err := s.PushFrame(renderViewport(doc, 180, w, viewH, 0, 0))
+	if err != nil || appended != 80 {
+		t.Fatalf("expected recovery append=80, got appended=%d err=%v", appended, err)
+	}
+
+	out, err := s.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+	wantH := 180 + viewH
+	want := image.NewNRGBA(image.Rect(0, 0, w, wantH))
+	copy(want.Pix, doc.Pix[:wantH*w*4])
+	assertImagesEqual(t, out, want)
+}
+
+func TestStitchDynamicFooterReconciliation(t *testing.T) {
+	// Simulates a document whose bottom 40 rows happen to be blank white in frames 0 and 1,
+	// then reveal text in frame 2 (shrinking botSame from 40 -> 0).
+	const w, viewH = 360, 300
+	doc := makeSyntheticDocument(w, 900)
+	// Paint rows [260:400] solid white so F0 (0..300) and F1 (100..400) share identical bottom 40 rows!
+	for y := 260; y < 400; y++ {
+		for x := 0; x < w; x++ {
+			doc.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+
+	s := NewRollingStitcher()
+	defer s.Release()
+
+	for i, sy := range []int{0, 100, 220} {
+		if _, err := s.PushFrame(renderViewport(doc, sy, w, viewH, 0, 0)); err != nil {
+			t.Fatalf("step %d (sy=%d) failed: %v", i, sy, err)
+		}
+	}
+	out, err := s.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+	wantH := 220 + viewH
+	want := image.NewNRGBA(image.Rect(0, 0, w, wantH))
+	copy(want.Pix, doc.Pix[:wantH*w*4])
+	assertImagesEqual(t, out, want)
+}
+
+func TestStitchErrorsAndReleaseLifecycle(t *testing.T) {
+	s := NewRollingStitcher()
+
+	if _, err := s.Finalize(); !errors.Is(err, ErrNoFrames) {
+		t.Fatalf("expected ErrNoFrames before pushing, got %v", err)
+	}
+	if s.Preview() != nil {
+		t.Fatal("expected nil Preview before pushing")
+	}
+	if _, err := s.PushFrame(nil); !errors.Is(err, ErrInvalidFrame) {
+		t.Fatalf("expected ErrInvalidFrame on nil, got %v", err)
+	}
+
+	doc := makeSyntheticDocument(300, 600)
+	if _, err := s.PushFrame(renderViewport(doc, 0, 300, 250, 0, 0)); err != nil {
+		t.Fatalf("initial push failed: %v", err)
+	}
+	wrongSize := image.NewNRGBA(image.Rect(0, 0, 320, 250))
+	if _, err := s.PushFrame(wrongSize); !errors.Is(err, ErrSizeMismatch) {
+		t.Fatalf("expected ErrSizeMismatch, got %v", err)
+	}
+
+	// Release clears all buffers and is idempotent.
+	s.Release()
+	s.Release()
+	if s.Preview() != nil {
+		t.Fatal("expected nil Preview after Release")
+	}
+	if _, err := s.Finalize(); !errors.Is(err, ErrNoFrames) {
+		t.Fatalf("expected ErrNoFrames after Release, got %v", err)
+	}
+
+	// MaxHeight guard.
+	sCap := NewRollingStitcher(WithMaxHeight(280))
+	defer sCap.Release()
+	if _, err := sCap.PushFrame(renderViewport(doc, 0, 300, 250, 0, 0)); err != nil {
+		t.Fatalf("initial capped push failed: %v", err)
+	}
+	if _, err := sCap.PushFrame(renderViewport(doc, 60, 300, 250, 0, 0)); !errors.Is(err, ErrMaxHeightExceeded) {
+		t.Fatalf("expected ErrMaxHeightExceeded, got %v", err)
+	}
+}
+
+func TestStitchSparseChatWindowAndBlinkingCursor(t *testing.T) {
+	const w, viewH = 420, 360
+	doc := image.NewNRGBA(image.Rect(0, 0, w, 1000))
+	// Uniform background with sparse chat bubbles every ~120px.
+	for y := 0; y < 1000; y++ {
+		for x := 0; x < w; x++ {
+			doc.SetNRGBA(x, y, color.NRGBA{R: 28, G: 30, B: 36, A: 255})
+		}
+	}
+	for msg := 0; msg < 8; msg++ {
+		y0 := 20 + msg*115
+		for y := y0; y < y0+44; y++ {
+			for x := 24; x < 180+(msg*31)%180; x++ {
+				r := uint8(60 + (msg*23)%160)
+				g := uint8(110 + (msg*41)%120)
+				b := uint8(200)
+				if (x+y*3)%7 == 0 {
+					r, g, b = 240, 244, 250
+				}
+				doc.SetNRGBA(x, y, color.NRGBA{R: r, G: g, B: b, A: 255})
+			}
+		}
+	}
+
+	s := NewRollingStitcher()
+	defer s.Release()
+
+	f0 := renderViewport(doc, 0, w, viewH, 0, 0)
+	if _, err := s.PushFrame(f0); err != nil {
+		t.Fatalf("f0 failed: %v", err)
+	}
+
+	// Simulate blinking cursor (tiny 2x12 change with 0 scroll).
+	fBlink := renderViewport(doc, 0, w, viewH, 0, 0)
+	for y := 30; y < 42; y++ {
+		fBlink.SetNRGBA(50, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		fBlink.SetNRGBA(51, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+	}
+	nBlink, err := s.PushFrame(fBlink)
+	if err != nil || nBlink != 0 {
+		t.Fatalf("expected 0 appended rows on blinking cursor, got n=%d err=%v", nBlink, err)
+	}
+
+	// Now scroll through sparse chat.
+	for _, sy := range []int{95, 210, 350} {
+		n, err := s.PushFrame(renderViewport(doc, sy, w, viewH, 0, 0))
+		if err != nil || n == 0 {
+			t.Fatalf("scroll sy=%d failed: n=%d err=%v", sy, n, err)
+		}
+	}
+	out, err := s.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+	wantH := 350 + viewH
+	want := image.NewNRGBA(image.Rect(0, 0, w, wantH))
+	copy(want.Pix, doc.Pix[:wantH*w*4])
+	assertImagesEqual(t, out, want)
+}
+
+func TestStitchBoundedMemoryGrowth(t *testing.T) {
+	const w, viewH = 1024, 640
+	const frames = 30
+	const step = 100
+	doc := makeSyntheticDocument(w, viewH+frames*step)
+
+	s := NewRollingStitcher()
+	runtime.GC()
+	var mBefore, mAfter runtime.MemStats
+	runtime.ReadMemStats(&mBefore)
+
+	for i := 0; i < frames; i++ {
+		frame := renderViewport(doc, i*step, w, viewH, 0, 0)
+		if _, err := s.PushFrame(frame); err != nil {
+			t.Fatalf("frame %d failed: %v", i, err)
+		}
+	}
+
+	runtime.GC()
+	runtime.ReadMemStats(&mAfter)
+
+	// Storing all 30 full 1024x640 frames would require ~78.6 MB.
+	// Bounded rolling buffers (1 prevFrame + incremental output strips) require < ~20 MB.
+	rawFramesBytes := uint64(frames * w * viewH * 4)
+	var liveDelta uint64
+	if mAfter.HeapAlloc > mBefore.HeapAlloc {
+		liveDelta = mAfter.HeapAlloc - mBefore.HeapAlloc
+	}
+	if liveDelta >= rawFramesBytes/2 {
+		t.Fatalf("rolling stitcher retained too much memory: liveDelta=%d bytes vs rawFrames/2=%d", liveDelta, rawFramesBytes/2)
+	}
+
+	out, err := s.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+	if out.Bounds().Dy() != viewH+(frames-1)*step {
+		t.Fatalf("unexpected final height: %d", out.Bounds().Dy())
+	}
+	s.Release()
+}
+
+func BenchmarkStitchMemory(b *testing.B) {
+	const w, viewH = 1280, 800
+	const numFrames = 25
+	const step = 120
+	doc := makeSyntheticDocument(w, viewH+numFrames*step)
+
+	// Pre-render frames outside the timed region so benchmark measures stitcher allocations only.
+	frames := make([]*image.NRGBA, numFrames)
+	for i := 0; i < numFrames; i++ {
+		frames[i] = renderViewport(doc, i*step, w, viewH, 48, 36)
+	}
+
+	b.ReportAllocs()
+	b.ResetTimer()
+	for iter := 0; iter < b.N; iter++ {
+		s := NewRollingStitcher()
+		s.Reset(core.LogicalRect{W: w, H: viewH})
+		for _, f := range frames {
+			if _, err := s.PushFrame(f); err != nil {
+				b.Fatalf("PushFrame failed: %v", err)
+			}
+		}
+		out, err := s.Finalize()
+		if err != nil {
+			b.Fatalf("Finalize failed: %v", err)
+		}
+		if out.Bounds().Dy() != viewH+(numFrames-1)*step {
+			b.Fatalf("unexpected height: %d", out.Bounds().Dy())
+		}
+		s.Release()
+	}
+}
+
+func TestStitch1pxScrollSparseDocumentRegression(t *testing.T) {
+	// Regression test: sparse viewport (e.g., terminal/editor with 2 sparse lines on uniform
+	// background) scrolled by 1px must not be misclassified as stationary (dy == 0).
+	const w, viewH = 800, 400
+	doc := image.NewNRGBA(image.Rect(0, 0, w, 600))
+	for y := 0; y < 600; y++ {
+		for x := 0; x < w; x++ {
+			doc.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	for _, y0 := range []int{10, 380} {
+		for y := y0; y < y0+6; y++ {
+			for x := 40; x < 140; x++ {
+				if (x+y)%2 == 0 {
+					doc.SetNRGBA(x, y, color.NRGBA{R: 40, G: 40, B: 40, A: 255})
+				}
+			}
+		}
+	}
+
+	s := NewRollingStitcher()
+	defer s.Release()
+
+	if _, err := s.PushFrame(renderViewport(doc, 0, w, viewH, 0, 0)); err != nil {
+		t.Fatalf("frame 0 failed: %v", err)
+	}
+	n, err := s.PushFrame(renderViewport(doc, 1, w, viewH, 0, 0))
+	if err != nil || n != 1 {
+		t.Fatalf("1px scroll on sparse 800x400 document misclassified: got appended=%d err=%v, want appended=1", n, err)
+	}
+}
+
+func TestStitch1pxScrollSparseReverseAndMultiStep(t *testing.T) {
+	const w, viewH = 800, 400
+	doc := image.NewNRGBA(image.Rect(0, 0, w, 600))
+	for y := 0; y < 600; y++ {
+		for x := 0; x < w; x++ {
+			doc.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+	}
+	for _, y0 := range []int{10, 380} {
+		for y := y0; y < y0+6; y++ {
+			for x := 40; x < 140; x++ {
+				if (x+y)%2 == 0 {
+					doc.SetNRGBA(x, y, color.NRGBA{R: 40, G: 40, B: 40, A: 255})
+				}
+			}
+		}
+	}
+
+	s := NewRollingStitcher()
+	defer s.Release()
+
+	if _, err := s.PushFrame(renderViewport(doc, 0, w, viewH, 0, 0)); err != nil {
+		t.Fatalf("frame 0 failed: %v", err)
+	}
+	// 1px forward steps.
+	for step := 1; step <= 4; step++ {
+		n, err := s.PushFrame(renderViewport(doc, step, w, viewH, 0, 0))
+		if err != nil || n != 1 {
+			t.Fatalf("1px forward step %d failed: got appended=%d err=%v", step, n, err)
+		}
+	}
+	// 1px reverse scroll from y=4 back to y=3 must report ErrReverseScroll.
+	if _, err := s.PushFrame(renderViewport(doc, 3, w, viewH, 0, 0)); !errors.Is(err, ErrReverseScroll) {
+		t.Fatalf("expected ErrReverseScroll on 1px upward scroll, got %v", err)
+	}
+	out, err := s.Finalize()
+	if err != nil {
+		t.Fatalf("Finalize failed: %v", err)
+	}
+	wantH := 4 + viewH
+	want := image.NewNRGBA(image.Rect(0, 0, w, wantH))
+	copy(want.Pix, doc.Pix[:wantH*w*4])
+	assertImagesEqual(t, out, want)
+}

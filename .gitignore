@@ -1,0 +1,24 @@
+# Build outputs & packages
+dist/
+build/
+*.app/
+*.dmg
+*.pkg
+*.zip
+*.test
+*.out
+*.prof
+
+# Local binaries
+/pingo
+
+# macOS & IDE
+.DS_Store
+._*
+.AppleDouble
+.LSOverride
+*.swp
+.idea/
+.vscode/
+.env
+.env.*
