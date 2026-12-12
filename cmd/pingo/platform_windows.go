@@ -2,11 +2,13 @@
 
 package main
 
-import "github.com/10166/pingo/internal/platform"
+import (
+	"github.com/10166/pingo/internal/platform"
+	"github.com/10166/pingo/internal/windows"
+)
 
-// newPlatform returns stub bridges until the Windows platform layer is assembled.
 func newPlatform() (*platform.Platform, error) {
-	return platform.NewStub(), nil
+	return windows.NewPlatform()
 }
 
 // configurePlatformApp is a no-op: Windows has no Dock or activation policy.
