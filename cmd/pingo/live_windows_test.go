@@ -4,6 +4,9 @@ package main
 
 import (
 	"bytes"
+	"image"
+	"image/draw"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +16,8 @@ import (
 	"github.com/10166/pingo/internal/app"
 	"github.com/10166/pingo/internal/core"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
 )
 
 func TestMain(m *testing.M) {
@@ -132,4 +137,83 @@ func TestLiveWindowsCaptureToHistory(t *testing.T) {
 		}
 	})
 	time.Sleep(300 * time.Millisecond)
+}
+
+func TestLiveWindowsScroll(t *testing.T) {
+	if os.Getenv("PINGO_WINDOWS_LIVE") != "1" {
+		t.Skip("requires Windows desktop")
+	}
+	p, err := newPlatform()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Capturer.Close()
+	var primary core.DisplayInfo
+	for _, d := range p.Capturer.Displays() {
+		if d.IsPrimary {
+			primary = d
+		}
+	}
+	r := core.LogicalRect{X: 80, Y: 80, W: 480, H: 360}
+	size := r.ToPhysical(primary.Scale)
+	w, h := size.W, size.H
+	step := h / 5
+	const steps = 14
+	doc := image.NewNRGBA(image.Rect(0, 0, w, h+step*steps))
+	rng := rand.New(rand.NewPCG(7, 19))
+	for i := 0; i < len(doc.Pix); i += 4 {
+		v := byte(rng.Uint32())
+		doc.Pix[i], doc.Pix[i+1], doc.Pix[i+2], doc.Pix[i+3] = v, v, v, 255
+	}
+	viewport := func(n int) *image.NRGBA {
+		frame := image.NewNRGBA(image.Rect(0, 0, w, h))
+		draw.Draw(frame, frame.Bounds(), doc, image.Pt(0, n*step), draw.Src)
+		track := image.Rect(w-w/20, 0, w, h)
+		draw.Draw(frame, track, image.White, image.Point{}, draw.Src)
+		y := n * h / (steps * 2)
+		draw.Draw(frame, image.Rect(track.Min.X, y, w, y+h/3), image.Black, image.Point{}, draw.Src)
+		return frame
+	}
+	var win *mygo.Window
+	var c *AppController
+	clip := &memClipboard{}
+	bmp := ui.NewBitmap(viewport(0))
+	mygo.RunOnMain(func() {
+		win = mygo.NewWindow(mygo.WindowOptions{Title: "PinGo scroll test", Frameless: true, DisableResize: true, Width: int(r.W), Height: int(r.H), Content: ui.View(func() {
+			ui.Image(bmp).Style(s.Width(s.Fill), s.Height(s.Fill))
+		})})
+		win.SetAlwaysOnTop(true)
+		win.SetBounds(mygo.Rectangle{X: 80, Y: 80, Width: int(r.W), Height: int(r.H)})
+		win.Show()
+		c = NewAppController(p, nil, nil, clip)
+		c.activeDisplay = primary
+	})
+	defer win.Destroy()
+	time.Sleep(350 * time.Millisecond)
+	mygo.RunOnMain(func() { c.handleStartScroll(r) })
+	defer mygo.RunOnMain(c.cancelScrollCapture)
+	time.Sleep(250 * time.Millisecond)
+	for n := 1; n <= steps; n++ {
+		frame := viewport(n)
+		mygo.RunOnMain(func() { bmp.Update(frame) })
+		time.Sleep(80 * time.Millisecond)
+	}
+	time.Sleep(300 * time.Millisecond)
+	mygo.RunOnMain(func() {
+		st := c.scrollHUD.State()
+		t.Logf("frames=%d height=%d warning=%q", st.FrameCount.Peek(), st.StitchedHeight.Peek(), st.Warning.Peek())
+		if warning := st.Warning.Peek(); warning != "" {
+			t.Error(warning)
+		}
+		c.finishScrollCapture()
+	})
+	if clip.img == nil || clip.img.Bounds() != doc.Bounds() {
+		t.Fatalf("expected stitched size %v", doc.Bounds())
+	}
+	for y := 8; y < doc.Bounds().Dy()-8; y++ {
+		i := doc.PixOffset(12, y)
+		if !bytes.Equal(clip.img.Pix[i:i+64], doc.Pix[i:i+64]) {
+			t.Fatalf("misaligned row %d", y)
+		}
+	}
 }

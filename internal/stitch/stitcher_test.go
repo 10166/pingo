@@ -555,3 +555,58 @@ func TestStitch1pxScrollSparseReverseAndMultiStep(t *testing.T) {
 	copy(want.Pix, doc.Pix[:wantH*w*4])
 	assertImagesEqual(t, out, want)
 }
+
+func TestMovingScrollbar(t *testing.T) {
+	const w, h = 480, 360
+	doc := makeSyntheticDocument(w, 1000)
+	s := NewRollingStitcher(WithEdgeRetry(24))
+	for i, offset := range []int{0, 90, 195, 260} {
+		f := renderViewport(doc, offset, w, h, 0, 0)
+		for y := range h {
+			v := byte(245)
+			if y >= i*40 && y < i*40+125 {
+				v = 20
+			}
+			for x := w - 24; x < w; x++ {
+				f.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+			}
+		}
+		if _, err := s.PushFrame(f); err != nil {
+			t.Fatalf("scroll %d: %v", offset, err)
+		}
+	}
+	out, err := s.Finalize()
+	if err != nil || out.Bounds().Dy() != h+260 {
+		t.Fatalf("wrong stitched height: %v, %v", out.Bounds(), err)
+	}
+	for y := range h + 260 {
+		off := y * w * 4
+		if !bytes.Equal(out.Pix[off:off+(w-24)*4], doc.Pix[off:off+(w-24)*4]) {
+			t.Fatalf("wrong seam at %d", y)
+		}
+	}
+}
+
+func TestScrollThumbnail(t *testing.T) {
+	s := NewRollingStitcher()
+	doc := makeSyntheticDocument(480, 900)
+	for _, y := range []int{0, 72, 144, 216} {
+		if _, err := s.PushFrame(renderViewport(doc, y, 480, 360, 30, 20)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	img := s.Preview()
+	for _, size := range []int{96, 1024} {
+		thumb, w, h := s.Thumbnail(size, size)
+		if w != 480 || h != 576 || thumb.Bounds().Dx() > size || thumb.Bounds().Dy() > size {
+			t.Fatal(w, h, thumb.Bounds())
+		}
+		for y := range thumb.Bounds().Dy() {
+			for x := range thumb.Bounds().Dx() {
+				if thumb.NRGBAAt(x, y) != img.NRGBAAt(x*w/thumb.Bounds().Dx(), y*h/thumb.Bounds().Dy()) {
+					t.Fatal(x, y)
+				}
+			}
+		}
+	}
+}

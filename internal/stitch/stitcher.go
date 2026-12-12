@@ -36,6 +36,7 @@ const (
 )
 
 type options struct {
+	edgeInset      int
 	minOverlapRows int
 	maxAvgDiff     float64
 	stickyTol      uint8
@@ -72,6 +73,12 @@ func WithMaxAvgDiff(diff float64) Option {
 			o.maxAvgDiff = diff
 		}
 	}
+}
+
+// WithEdgeRetry retries a failed match without the narrow side strips where
+// scrollbars animate. All pixels are retained in the output.
+func WithEdgeRetry(pixels int) Option {
+	return func(o *options) { o.edgeInset = max(0, pixels) }
 }
 
 // WithStickyTolerance sets the per-channel tolerance [0..255] when detecting static sticky header/footer rows.
@@ -251,6 +258,23 @@ func (s *RollingStitcher) PushFrame(frame *image.NRGBA) (int, error) {
 	bodyTop := topSame
 	bodyBot := h - botSame
 	dy, err := s.findShift(frame, bodyTop, bodyBot)
+	if inset := min(s.opts.edgeInset, w/12); err == ErrNoOverlap && inset > 0 {
+		// Recompute sticky rows too: a changing scrollbar can mask a fixed footer.
+		inner := bounds
+		inner.Min.X += inset
+		inner.Max.X -= inset
+		view := frame.SubImage(inner).(*image.NRGBA)
+		retry := RollingStitcher{opts: s.opts, width: inner.Dx(), height: h, rowBytes: s.rowBytes,
+			prevPix: s.prevPix[inset*4:], prevSigs: make([]rowSig, h), currSigs: make([]rowSig, h)}
+		computeRowSigs(retry.prevPix, retry.rowBytes, retry.width, h, retry.prevSigs)
+		computeRowSigsFromImage(view, retry.currSigs)
+		topSame, botSame = retry.detectStickyBounds(view)
+		if topSame == h {
+			return 0, nil
+		}
+		bodyTop, bodyBot = topSame, h-botSame
+		dy, err = retry.findShift(view, bodyTop, bodyBot)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -317,6 +341,35 @@ func (s *RollingStitcher) Preview() *image.NRGBA {
 	return s.buildOutputImage()
 }
 
+// Thumbnail samples the accumulated strips directly. Its cost is bounded
+// by the HUD dimensions even for a very long document.
+func (s *RollingStitcher) Thumbnail(maxW, maxH int) (*image.NRGBA, int, int) {
+	if s.frameCount == 0 || maxW <= 0 || maxH <= 0 {
+		return nil, 0, 0
+	}
+	w, h := s.width, len(s.outPix)/s.rowBytes
+	if s.opts.includeFooter {
+		h += len(s.footerPix) / s.rowBytes
+	}
+	scale := min(1.0, float64(maxW)/float64(w), float64(maxH)/float64(h))
+	tw, th := max(1, int(float64(w)*scale)), max(1, int(float64(h)*scale))
+	thumb := image.NewNRGBA(image.Rect(0, 0, tw, th))
+	for y := range th {
+		off := (y * h / th) * s.rowBytes
+		src := s.outPix
+		if off >= len(src) {
+			off -= len(src)
+			src = s.footerPix
+		}
+		row := src[off : off+s.rowBytes]
+		for x := range tw {
+			i, j := (x*w/tw)*4, y*thumb.Stride+x*4
+			copy(thumb.Pix[j:j+4], row[i:i+4])
+		}
+	}
+	return thumb, w, h
+}
+
 // Finalize returns the complete stitched *image.NRGBA image.
 func (s *RollingStitcher) Finalize() (*image.NRGBA, error) {
 	if s.frameCount == 0 || len(s.outPix) == 0 || s.width <= 0 {
@@ -366,7 +419,7 @@ func (s *RollingStitcher) detectStickyBounds(curr *image.NRGBA) (topSame, botSam
 	// Check if entire frame matches identically first.
 	allEqual := true
 	for y := 0; y < h; y++ {
-		if !rowsSimilar(s.prevPix[y*s.rowBytes:y*s.rowBytes+s.rowBytes], currRowSlice(curr, b, y, s.rowBytes), w, tol) {
+		if !rowsSimilar(s.prevPix[y*s.rowBytes:y*s.rowBytes+w*4], currRowSlice(curr, b, y, w*4), w, tol) {
 			allEqual = false
 			topSame = y
 			break
@@ -404,7 +457,7 @@ func (s *RollingStitcher) detectStickyBounds(curr *image.NRGBA) (topSame, botSam
 
 	for i := 0; i < maxBot; i++ {
 		y := h - 1 - i
-		if !rowsSimilar(s.prevPix[y*s.rowBytes:y*s.rowBytes+s.rowBytes], currRowSlice(curr, b, y, s.rowBytes), w, tol) {
+		if !rowsSimilar(s.prevPix[y*s.rowBytes:y*s.rowBytes+w*4], currRowSlice(curr, b, y, w*4), w, tol) {
 			break
 		}
 		botSame++
@@ -614,16 +667,18 @@ func (s *RollingStitcher) evalOverlapPixelSAD(
 	var totalSAD uint64
 	var totalSamples uint64
 	inliers := 0
+	// Even perfect remaining rows cannot rescue a candidate above this sum.
+	maxSAD := float64(overlapH*sampledCols*3) * s.opts.maxAvgDiff * 2
 
 	for i := 0; i < overlapH; i++ {
 		y := bodyTop + i
 		var prevRow, currRow []byte
 		if forward {
-			prevRow = s.prevPix[(y+shift)*s.rowBytes : (y+shift)*s.rowBytes+s.rowBytes]
-			currRow = currRowSlice(curr, b, y, s.rowBytes)
+			prevRow = s.prevPix[(y+shift)*s.rowBytes : (y+shift)*s.rowBytes+w*4]
+			currRow = currRowSlice(curr, b, y, w*4)
 		} else {
-			prevRow = s.prevPix[y*s.rowBytes : y*s.rowBytes+s.rowBytes]
-			currRow = currRowSlice(curr, b, y+shift, s.rowBytes)
+			prevRow = s.prevPix[y*s.rowBytes : y*s.rowBytes+w*4]
+			currRow = currRowSlice(curr, b, y+shift, w*4)
 		}
 
 		var rowSAD uint64
@@ -650,6 +705,9 @@ func (s *RollingStitcher) evalOverlapPixelSAD(
 			rowCols++
 		}
 		totalSAD += rowSAD
+		if shift > 0 && float64(totalSAD) > maxSAD {
+			return math.MaxFloat64, 0
+		}
 		totalSamples += rowCols * 3
 		if rowSAD <= rowInlierThresh {
 			inliers++

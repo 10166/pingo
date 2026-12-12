@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/draw"
 	"log"
+	"math"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -73,6 +74,7 @@ type AppController struct {
 	pendingRepeat *core.LogicalRect
 
 	// Scroll capture loop
+	scrollMu     sync.Mutex // serializes stitching and teardown, never held for UI calls
 	scrollCancel context.CancelFunc
 	scrollPaused atomic.Bool
 	scrollActive atomic.Bool
@@ -124,10 +126,10 @@ func NewAppController(
 		clipboard:   clipboard,
 		captureCrd:  capture.NewCoordinator(plat.Capturer, plat.Inspector),
 		snapEngine:  capture.NewSnapEngine(int32(os.Getpid())),
-		stitcher:    stitch.NewRollingStitcher(),
-		docAdapter:  newAnnotateDocAdapter(),
-		toastCtrl:   ui.NewToastController(),
-		updater:     app.NewUpdateChecker(appVersion),
+
+		docAdapter: newAnnotateDocAdapter(),
+		toastCtrl:  ui.NewToastController(),
+		updater:    app.NewUpdateChecker(appVersion),
 	}
 
 	overlayActions := ui.OverlayActions{
@@ -543,6 +545,9 @@ func (c *AppController) registerHotkeys(hk core.HotkeyConfig) {
 // Stage 1 immediately expands the pre-warmed 1x1 overlay shell;
 // Stage 2 concurrently locks the IOSurface/SampleBuffer frame from ScreenCaptureKit.
 func (c *AppController) BeginCapture(intent captureIntent) {
+	if c.scrollActive.Load() {
+		c.cancelScrollCapture()
+	}
 	if !c.perms.CanCapture() {
 		_ = c.perms.RequestScreenRecording()
 		c.showToast("需要屏幕录制权限", "请在系统设置中允许 PinGo 录制屏幕", "warning")
@@ -1261,7 +1266,19 @@ func (c *AppController) handleStartScroll(rect core.LogicalRect) {
 	c.overlayCtrl.Dismiss()
 	_ = c.state.Transition(app.StateScrollingCapture)
 
+	if c.scrollActive.Load() {
+		c.stopScrollLoop()
+	}
+	interval := 120 * time.Millisecond
+	var opts []stitch.Option
+	if runtime.GOOS == "windows" {
+		interval = 40 * time.Millisecond
+		opts = append(opts, stitch.WithEdgeRetry(int(math.Ceil(20*disp.Scale))))
+	}
+	c.scrollMu.Lock()
+	c.stitcher = stitch.NewRollingStitcher(opts...)
 	c.stitcher.Reset(globalRect)
+	c.scrollMu.Unlock()
 	c.scrollPaused.Store(false)
 	c.scrollActive.Store(true)
 	c.scrollHUD.Open(globalRect, disp.Bounds)
@@ -1272,7 +1289,10 @@ func (c *AppController) handleStartScroll(rect core.LogicalRect) {
 	c.mu.Unlock()
 
 	go func() {
-		ticker := time.NewTicker(120 * time.Millisecond)
+		var misses int
+		var lastWarning string
+		var w, h int
+		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -1291,20 +1311,45 @@ func (c *AppController) handleStartScroll(rect core.LogicalRect) {
 				if err != nil || img == nil {
 					continue
 				}
-				_, pushErr := c.stitcher.PushFrame(img)
+				c.scrollMu.Lock()
+				if ctx.Err() != nil {
+					c.scrollMu.Unlock()
+					return
+				}
+				added, pushErr := c.stitcher.PushFrame(img)
+				frames := c.stitcher.FrameCount()
+				var prev *image.NRGBA
+				if added > 0 {
+					if runtime.GOOS == "windows" {
+						prev, w, h = c.stitcher.Thumbnail(384, 768)
+					} else {
+						prev = c.stitcher.Preview()
+						w, h = prev.Bounds().Dx(), prev.Bounds().Dy()
+					}
+				}
+				c.scrollMu.Unlock()
 				warning := ""
 				if errors.Is(pushErr, stitch.ErrNoOverlap) {
-					warning = "滚动过快，请稍微回滚并放慢速度"
-				} else if errors.Is(pushErr, stitch.ErrReverseScroll) {
-					warning = "检测到反向滚动，请保持向下滚动"
+					misses++
+					if runtime.GOOS != "windows" {
+						warning = "滚动过快，请稍微回滚并放慢速度"
+					} else if misses >= 3 {
+						warning = "未找到重叠区域，请稍微回滚"
+					}
+				} else {
+					misses = 0
+					if errors.Is(pushErr, stitch.ErrReverseScroll) {
+						warning = "检测到反向滚动，请保持向下滚动"
+					}
 				}
-				prev := c.stitcher.Preview()
-				w, h := 0, 0
-				if prev != nil {
-					w = prev.Bounds().Dx()
-					h = prev.Bounds().Dy()
+				if added > 0 || warning != lastWarning {
+					lastWarning = warning
+					runOnUI(func() {
+						if ctx.Err() == nil {
+							c.scrollHUD.UpdatePreview(prev, w, h, frames, warning)
+						}
+					})
 				}
-				c.scrollHUD.UpdatePreview(prev, w, h, c.stitcher.FrameCount(), warning)
 			}
 		}
 	}()
@@ -1312,8 +1357,10 @@ func (c *AppController) handleStartScroll(rect core.LogicalRect) {
 
 func (c *AppController) finishScrollCapture() {
 	c.stopScrollLoop()
+	c.scrollMu.Lock()
 	stitched, err := c.stitcher.Finalize()
 	c.stitcher.Release()
+	c.scrollMu.Unlock()
 	runOnUI(func() {
 		c.scrollHUD.Close()
 		if err != nil || stitched == nil {
@@ -1336,7 +1383,9 @@ func (c *AppController) cancelScrollCapture() {
 		return
 	}
 	c.stopScrollLoop()
+	c.scrollMu.Lock()
 	c.stitcher.Release()
+	c.scrollMu.Unlock()
 	runOnUI(func() {
 		c.scrollHUD.Close()
 		c.dismissToIdle()
