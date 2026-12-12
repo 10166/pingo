@@ -123,6 +123,7 @@ func TestLiveDesktopOverlayToolbarAndPin(t *testing.T) {
 		}
 		st.HasSelection = true
 		st.DragMode = ""
+		st.Touch() // the view follows the signals Touch bumps
 		ctrl.overlayCtrl.ShowOverlayToast("")
 		ovBounds = ctrl.overlayCtrl.WindowBounds()
 	})
@@ -182,6 +183,7 @@ func TestLiveDesktopOverlayToolbarAndPin(t *testing.T) {
 		st.Selection = pinSel
 		st.HasSelection = true
 		st.DragMode = ""
+		st.Touch() // the view follows the signals Touch bumps
 		ctrl.overlayCtrl.ShowOverlayToast("")
 	})
 	time.Sleep(350 * time.Millisecond)
@@ -283,6 +285,7 @@ func TestLiveDesktopOverlayToolbarAndPin(t *testing.T) {
 		st.Selection = ocrSel
 		st.HasSelection = true
 		st.DragMode = ""
+		st.Touch() // the view follows the signals Touch bumps
 		ctrl.overlayCtrl.ShowOverlayToast("")
 	})
 	time.Sleep(300 * time.Millisecond)
@@ -310,7 +313,7 @@ func TestLiveDesktopOverlayToolbarAndPin(t *testing.T) {
 		mygo.RunOnMain(func() {
 			st := ctrl.overlayCtrl.State()
 			if st.OCRResult != nil && !st.OCRLoading {
-				gotOCRText = st.OCRSelected
+				gotOCRText = st.OCRSelected.Peek()
 				gotOCRPanel = !st.OCRPanelRect.Empty()
 			}
 		})
@@ -326,7 +329,7 @@ func TestLiveDesktopOverlayToolbarAndPin(t *testing.T) {
 		mygo.RunOnMain(func() {
 			st := ctrl.overlayCtrl.State()
 			t.Logf("OCR state at timeout: loading=%v hasResult=%v panelRect=%+v seq=%d toast=%q toolbar=%+v selectedLen=%d",
-				st.OCRLoading, st.OCRResult != nil, st.OCRPanelRect, st.OCRSeq, st.StatusToast, st.ToolbarRect, len(st.OCRSelected))
+				st.OCRLoading, st.OCRResult != nil, st.OCRPanelRect, st.OCRSeq, st.StatusToast, st.ToolbarRect, len(st.OCRSelected.Peek()))
 		})
 		t.Fatalf("live async OCR did not complete and show result panel within 50s")
 	}

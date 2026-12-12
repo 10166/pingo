@@ -11,6 +11,7 @@ import (
 
 	"github.com/10166/pingo/internal/core"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,6 +25,18 @@ func runOnUI(fn func()) {
 		return
 	}
 	fn()
+}
+
+// syncWindowState runs fn, which sets the state a window shows, on the UI
+// thread: in the window's Update, which draws it again, or as it is without a
+// window, so that the state is set whether or not one is open. Call it before
+// a window is made, which then shows the state as it is.
+func syncWindowState(win *mygo.Window, fn func()) {
+	if win != nil && !win.IsDestroyed() {
+		win.Update(fn)
+		return
+	}
+	runOnUI(fn)
 }
 
 // ResizeHandle identifies one of the 8 selection anchor handles or body move.
@@ -85,7 +98,7 @@ type OverlayState struct {
 	Doc               AnnotationDocPort
 	ShowStylePopover  bool
 	EditingText       bool
-	TextDraft         string
+	TextDraft         *ui.Signal[string]
 	TextAnchor        core.LogicalPoint
 	EditingExistingID uint64
 
@@ -95,7 +108,7 @@ type OverlayState struct {
 	OCRSeq        uint64
 	OCRPanelRect  core.LogicalRect
 	OCRLayoutMode core.TextLayoutMode
-	OCRSelected   string
+	OCRSelected   *ui.Signal[string]
 
 	// Toolbar & Status
 	Intent      OverlayIntent
@@ -103,6 +116,17 @@ type OverlayState struct {
 	StatusToast string
 
 	Actions OverlayActions
+
+	// ver is bumped by Touch so the elements bound to st (toolbar, panels, cursor)
+	// read the changed plain fields again. It is written on the UI thread.
+	ver    *ui.Signal[uint64]
+	cursor *ui.Signal[s.CursorShape]
+	// canvas is the paint layer OverlayView makes; Touch repaints it.
+	canvas ui.Element
+	// uiCtx is the window's context, taken as OverlayView is made. What Touch
+	// wakes runs outside the window's handlers too (as a posted function sets a
+	// signal), where ui.Current panics: the bindings read the window through it.
+	uiCtx *ui.Context
 }
 
 // NewOverlayState initializes an OverlayState with a default annotation document.
@@ -111,10 +135,27 @@ func NewOverlayState(display core.DisplayInfo, doc AnnotationDocPort, actions Ov
 		doc = NewSimpleAnnotationDoc()
 	}
 	return &OverlayState{
-		Display: display,
-		Doc:     doc,
-		Actions: actions,
+		Display:     display,
+		Doc:         doc,
+		TextDraft:   ui.NewSignal(""),
+		OCRSelected: ui.NewSignal(""),
+		Actions:     actions,
+		ver:         ui.NewSignal(uint64(0)),
+		cursor:      ui.NewSignal(s.CursorCrosshair),
 	}
+}
+
+// Touch marks st as changed on the UI thread: the canvas repaints and the bound
+// toolbar, panels and cursor read the new state. Call it after mutating st. It
+// may be called from a function posted to the main thread: what it wakes reads
+// the window through st.uiCtx, not ui.Current.
+func (st *OverlayState) Touch() {
+	if st == nil {
+		return
+	}
+	st.canvas.Repaint()
+	st.cursor.Set(overlayCursor(st))
+	st.ver.Update(func(v uint64) uint64 { return v + 1 })
 }
 
 // ActiveSnap returns the currently highlighted window/element snap candidate, if any.
@@ -133,6 +174,7 @@ func (st *OverlayState) ActiveSnap() (SnapCandidate, bool) {
 }
 
 // ClearSessionData releases pixel buffers and resets ephemeral session state.
+// It writes signals, so it runs on the UI thread.
 func (st *OverlayState) ClearSessionData() {
 	if st.Backdrop != nil {
 		st.Backdrop.ReleasePixels()
@@ -154,11 +196,11 @@ func (st *OverlayState) ClearSessionData() {
 	st.DragMode = ""
 	st.DraftItem = nil
 	st.EditingText = false
-	st.TextDraft = ""
+	st.TextDraft.Set("")
 	st.OCRSeq++
 	st.OCRLoading = false
 	st.OCRResult = nil
-	st.OCRSelected = ""
+	st.OCRSelected.Set("")
 	st.OCRPanelRect = core.LogicalRect{}
 	st.StatusToast = ""
 	st.ToolbarRect = core.LogicalRect{}
@@ -252,9 +294,10 @@ func (oc *OverlayController) Prewarm(display core.DisplayInfo) {
 		Panel:         true,
 		DisableResize: true,
 		DisableMove:   true,
-		Content: ui.View(func(c *ui.Context) {
+		Content: ui.View(func() {
+			c := ui.Current()
 			c.SetTheme(PinGoDarkTheme())
-			OverlayView(c, st)
+			OverlayView(st)
 		}),
 	})
 	win.SetHasShadow(false)
@@ -277,7 +320,6 @@ func (oc *OverlayController) SetInitialCursor(pt core.LogicalPoint) {
 // ShowOverlayToast displays an inline toast banner inside the active overlay window.
 func (oc *OverlayController) ShowOverlayToast(msg string) {
 	oc.mu.Lock()
-	win := oc.win
 	st := oc.state
 	active := oc.active
 	oc.mu.Unlock()
@@ -286,9 +328,7 @@ func (oc *OverlayController) ShowOverlayToast(msg string) {
 	}
 	runOnUI(func() {
 		st.StatusToast = msg
-		if win != nil && !win.IsDestroyed() {
-			win.Invalidate()
-		}
+		st.Touch()
 	})
 }
 
@@ -350,14 +390,13 @@ func (oc *OverlayController) BeginSessionAt(display core.DisplayInfo, windows []
 		if setter, ok := oc.levelBridge.(overlayFrameSetter); ok {
 			_ = setter.SetOverlayFrame(win.NativeHandle(), display.Bounds)
 		}
-		win.Invalidate()
+		st.Touch()
 	})
 }
 
 // AttachFrozenImage uploads a frozen screenshot image to the overlay backdrop bitmap on the UI thread.
 func (oc *OverlayController) AttachFrozenImage(img *image.NRGBA) {
 	oc.mu.Lock()
-	win := oc.win
 	st := oc.state
 	active := oc.active
 	oc.mu.Unlock()
@@ -381,9 +420,7 @@ func (oc *OverlayController) AttachFrozenImage(img *image.NRGBA) {
 		if st.HasCursor {
 			st.RefreshMagnifier()
 		}
-		if win != nil && !win.IsDestroyed() {
-			win.Invalidate()
-		}
+		st.Touch()
 	})
 }
 
@@ -426,6 +463,7 @@ func (oc *OverlayController) Dismiss() {
 				Height: 1,
 			})
 		}
+		st.Touch()
 	})
 }
 
@@ -459,13 +497,125 @@ func (oc *OverlayController) NativeHandle() uintptr {
 }
 
 // OverlayView renders the full-screen screenshot selection, magnifier HUD, annotations, and toolbar.
-func OverlayView(c *ui.Context, st *OverlayState) {
+// The view is made once: the canvas repaints through st.Touch, and the floating parts
+// (toolbar, panels, editor) follow the signals that Touch bumps.
+func OverlayView(st *OverlayState) {
 	if st == nil {
 		return
 	}
-	c.Root().Background(ui.Transparent)
+	c := ui.Current()
+	st.uiCtx = c
+	c.Root().Style(s.Background(s.Transparent))
 
-	w, h := c.Size()
+	// Register overlay keyboard shortcuts (guarded when inline text input is focused).
+	registerOverlayShortcuts(st)
+
+	// Shift pressed on its own cycles the color format while nothing is dragged.
+	ui.Watch(c.Modifiers, func(mods, prev ui.Modifiers) {
+		st.ShiftHeld = mods&ui.Shift != 0
+		st.OptionHeld = mods&ui.Alt != 0
+		if st.ShiftHeld && prev&ui.Shift == 0 && (!st.HasSelection || st.DragMode == "") {
+			st.ColorFmt = (st.ColorFmt + 1) % 3
+		}
+		st.Touch()
+	})
+
+	// Floating parts follow the window's size through these bindings.
+	widthOf := func() float32 {
+		w, _ := overlayWinSize(st)
+		return w
+	}
+
+	root := ui.Box().Style(s.Width(s.Fill), s.Height(s.Fill)).Focusable()
+
+	root.Children(func() {
+		// Interactive canvas layer sits behind floating toolbar/text/OCR siblings so
+		// clicks on floating controls never reach selection/drag handling.
+		canvas := ui.Box().
+			Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Cursor(st.cursor)).
+			OnPointer(func(ev ui.PointerEvent) { handleOverlayPointer(st, ev) }).
+			OnPointerMove(func(x, y float32) { handleOverlayHover(st, x, y) }).
+			OnScroll(func(ev ui.ScrollEvent) bool { return handleOverlayScroll(st, ev) }).
+			Draw(func(p *ui.Painter, r ui.Rect) {
+				drawOverlayCanvas(p, st, r)
+			})
+		st.canvas = canvas
+
+		// Delay capture countdown badge.
+		ui.Show(func() bool { st.ver.Get(); return st.DelayCountdownS > 0 }, func() {
+			ui.Box().
+				Style(s.Position(s.Absolute), s.Left(func() float32 { return widthOf()/2 - 90 }), s.Top(24), s.Width(180), s.Height(44), s.Radius(22), s.Background(ThemeTokens.SurfaceGlass), s.BorderWidth(1), s.BorderColor(ThemeTokens.BorderBright), s.Align(s.Center), s.Justify(s.Center), s.ZIndex(30)).
+				Children(func() {
+					ui.Text(func() string {
+						st.ver.Get()
+						return fmt.Sprintf("延时截图 %ds...", st.DelayCountdownS)
+					}).Style(s.FontSize(14), s.FontWeight(600), s.TextColor(ThemeTokens.TextPrimary))
+				})
+		})
+
+		// Inline status toast banner when an action reports feedback while overlay is active.
+		ui.Show(func() bool { st.ver.Get(); return st.StatusToast != "" }, func() {
+			ui.Box().
+				Style(s.Position(s.Absolute), s.Left(func() float32 { return maxFloat32(16, widthOf()/2-180) }), s.Top(24), s.Width(func() float32 { return minFloat32(360, widthOf()-32) }), s.Padding(8, 14), s.Radius(10), s.Background(ThemeTokens.SurfaceElevated), s.BorderWidth(1), s.BorderColor(ThemeTokens.Warning), s.Align(s.Center), s.Justify(s.Center), s.ZIndex(35)).
+				Children(func() {
+					ui.Text(func() string { st.ver.Get(); return st.StatusToast }).
+						Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(ThemeTokens.TextPrimary))
+				})
+		})
+
+		// Inline IME text editor for active text annotations.
+		ui.Show(func() bool { st.ver.Get(); return st.EditingText }, func() {
+			InlineTextEditorView(st)
+		})
+
+		// Smart-avoidance floating annotation toolbar once a selection exists.
+		ui.Show(func() bool { st.ver.Get(); return toolbarShown(st) }, func() {
+			ToolbarView(st, st.Actions)
+		})
+
+		// Non-blocking OCR progress pill while the OCR engine runs on a background worker.
+		ui.Show(func() bool { st.ver.Get(); return st.OCRLoading }, func() {
+			ui.Row().
+				Style(s.Position(s.Absolute), s.Left(func() float32 { return maxFloat32(16, widthOf()/2-110) }), s.Top(24), s.Width(220), s.Height(40), s.Padding(6, 14), s.Gap(8), s.Radius(20), s.Background(ThemeTokens.SurfaceElevated), s.BorderWidth(1), s.BorderColor(ThemeTokens.Accent), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 20, Spread: 0, Color: ThemeTokens.ShadowColor}), s.Align(s.Center), s.Justify(s.Center), s.ZIndex(32)).
+				Children(func() {
+					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(ThemeTokens.Accent))
+					ui.Text("正在离线识别文字...").
+						Style(s.FontSize(13), s.FontWeight(600), s.TextColor(ThemeTokens.TextPrimary))
+				})
+		})
+
+		// In-overlay interactive OCR panel if OCR blocks are active.
+		ui.Show(func() bool { st.ver.Get(); return st.OCRResult != nil }, func() {
+			overlayOCRResultPanel(st)
+		}, func() {
+			st.OCRPanelRect = core.LogicalRect{}
+		})
+	})
+}
+
+// overlayWinSize returns the overlay window's size in DIPs, falling back to the
+// display's size before the view is made, or for a frame laid out before the
+// shell window reports one. It follows the window's size, so call it from a
+// binding. The window is read through the context OverlayView took, as a
+// binding also runs outside the window's handlers.
+func overlayWinSize(st *OverlayState) (w, h float32) {
+	if st.uiCtx == nil {
+		return overlaySizeFallback(st, 0, 0)
+	}
+	size := st.uiCtx.Size().Get()
+	return overlaySizeFallback(st, size.Width, size.Height)
+}
+
+// overlayWinSizeOnce is overlayWinSize read once, for a view body.
+func overlayWinSizeOnce(st *OverlayState) (w, h float32) {
+	if st.uiCtx == nil {
+		return overlaySizeFallback(st, 0, 0)
+	}
+	size := st.uiCtx.Size().Peek()
+	return overlaySizeFallback(st, size.Width, size.Height)
+}
+
+func overlaySizeFallback(st *OverlayState, w, h float32) (float32, float32) {
 	if w <= 0 {
 		w = float32(st.Display.Bounds.W)
 	}
@@ -478,171 +628,72 @@ func OverlayView(c *ui.Context, st *OverlayState) {
 	if h <= 0 {
 		h = 900
 	}
-
-	// Register overlay keyboard shortcuts (guarded when inline text input is focused).
-	registerOverlayShortcuts(c, st)
-
-	root := ui.Box(c).
-		Width(w).
-		Height(h).
-		Focusable()
-
-	root.Children(func() {
-		// Interactive canvas layer sits behind floating toolbar/text/OCR siblings so
-		// clicks on floating controls never bubble into selection/drag handling.
-		ui.Box(c).
-			Absolute().
-			Left(0).
-			Top(0).
-			Width(w).
-			Height(h).
-			Cursor(overlayCursor(st)).
-			HandleInput(func(ev ui.InputEvent) bool {
-				return handleOverlayInput(c, st, ev, float64(w), float64(h))
-			}).
-			Draw(func(p *ui.Painter, r ui.Rect) {
-				drawOverlayCanvas(p, st, r)
-			})
-
-		// Delay capture countdown badge.
-		if st.DelayCountdownS > 0 {
-			ui.Box(c).
-				Absolute().
-				Left(w/2-90).
-				Top(24).
-				Width(180).
-				Height(44).
-				Radius(22).
-				Background(ThemeTokens.SurfaceGlass).
-				Border(1, ThemeTokens.BorderBright).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
-				ZIndex(30).
-				Children(func() {
-					ui.Textf(c, "延时截图 %ds...", st.DelayCountdownS).
-						FontSize(14).
-						FontWeight(600).
-						TextColor(ThemeTokens.TextPrimary)
-				})
-		}
-
-		// Inline status toast banner when an action reports feedback while overlay is active.
-		if st.StatusToast != "" {
-			ui.Box(c).
-				Absolute().
-				Left(maxFloat32(16, w/2-180)).
-				Top(24).
-				Width(minFloat32(360, w-32)).
-				Padding(8, 14).
-				Radius(10).
-				Background(ThemeTokens.SurfaceElevated).
-				Border(1, ThemeTokens.Warning).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
-				ZIndex(35).
-				Children(func() {
-					ui.Text(c, st.StatusToast).
-						FontSize(12.5).
-						FontWeight(600).
-						TextColor(ThemeTokens.TextPrimary)
-				})
-		}
-
-		// Inline IME text editor for active text annotations.
-		if st.EditingText {
-			InlineTextEditorView(c, st)
-		}
-
-		// Smart-avoidance floating annotation toolbar once a selection exists.
-		if st.HasSelection && st.Selection.W >= 8 && st.Selection.H >= 8 && st.DragMode != "select" {
-			ToolbarView(c, st, st.Actions)
-		}
-
-		// Non-blocking OCR progress pill while Apple Vision runs on background worker.
-		if st.OCRLoading {
-			ui.Row(c).
-				Absolute().
-				Left(maxFloat32(16, w/2-110)).
-				Top(24).
-				Width(220).
-				Height(40).
-				Padding(6, 14).
-				Gap(8).
-				Radius(20).
-				Background(ThemeTokens.SurfaceElevated).
-				Border(1, ThemeTokens.Accent).
-				Shadow(0, 8, 20, 0, ThemeTokens.ShadowColor).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
-				ZIndex(32).
-				Children(func() {
-					ui.Box(c).Width(8).Height(8).Radius(4).Background(ThemeTokens.Accent)
-					ui.Text(c, "正在离线识别文字...").
-						FontSize(13).
-						FontWeight(600).
-						TextColor(ThemeTokens.TextPrimary)
-				})
-		}
-
-		// In-overlay interactive OCR panel if OCR blocks are active.
-		if st.OCRResult != nil {
-			overlayOCRResultPanel(c, st, w, h)
-		} else {
-			st.OCRPanelRect = core.LogicalRect{}
-		}
-	})
+	return w, h
 }
 
-func overlayCursor(st *OverlayState) ui.Cursor {
+// toolbarShown reports whether the floating annotation toolbar is visible.
+func toolbarShown(st *OverlayState) bool {
+	return st.HasSelection && st.Selection.W >= 8 && st.Selection.H >= 8 && st.DragMode != "select"
+}
+
+// activeTool returns the annotation tool in use, or the select tool without a document.
+func (st *OverlayState) activeTool() core.ToolType {
+	if st.Doc == nil {
+		return core.ToolSelect
+	}
+	return st.Doc.ActiveTool()
+}
+
+func overlayCursor(st *OverlayState) s.CursorShape {
 	if st.HasSelection {
 		if st.Doc != nil && st.Doc.ActiveTool() != core.ToolSelect {
 			if st.Doc.ActiveTool() == core.ToolText {
-				return ui.CursorText
+				return s.CursorText
 			}
-			return ui.CursorCrosshair
+			return s.CursorCrosshair
 		}
 		if st.HasCursor {
 			switch hitTestResizeHandle(st.Selection, st.Cursor) {
 			case HandleNW, HandleSE:
-				return ui.CursorResizeNWSE
+				return s.CursorResizeNWSE
 			case HandleNE, HandleSW:
-				return ui.CursorResizeNESW
+				return s.CursorResizeNESW
 			case HandleN, HandleS:
-				return ui.CursorResizeNS
+				return s.CursorResizeNS
 			case HandleE, HandleW:
-				return ui.CursorResizeEW
+				return s.CursorResizeEW
 			case HandleMove:
-				return ui.CursorMove
+				return s.CursorMove
 			}
 		}
 	}
-	return ui.CursorCrosshair
+	return s.CursorCrosshair
 }
 
-func registerOverlayShortcuts(c *ui.Context, st *OverlayState) {
-	c.OnWindowShortcut(0, ui.KeyEscape, func() {
+func registerOverlayShortcuts(st *OverlayState) {
+	c := ui.Current()
+
+	ui.Shortcut(0, ui.KeyEscape, func() {
 		if st.EditingText {
-			st.EditingText = false
-			st.TextDraft = ""
-			c.Invalidate()
+			st.cancelTextEditing()
 			return
 		}
 		if st.OCRLoading {
 			st.OCRSeq++
 			st.OCRLoading = false
-			c.Invalidate()
+			st.Touch()
 			return
 		}
 		if st.OCRResult != nil {
 			st.OCRResult = nil
-			st.OCRSelected = ""
+			st.OCRSelected.Set("")
 			st.OCRPanelRect = core.LogicalRect{}
-			c.Invalidate()
+			st.Touch()
 			return
 		}
 		if st.ShowStylePopover {
 			st.ShowStylePopover = false
-			c.Invalidate()
+			st.Touch()
 			return
 		}
 		if st.Actions.OnCancel != nil {
@@ -650,7 +701,7 @@ func registerOverlayShortcuts(c *ui.Context, st *OverlayState) {
 		}
 	})
 
-	c.OnWindowShortcut(0, ui.KeyEnter, func() {
+	ui.Shortcut(0, ui.KeyEnter, func() {
 		if st.EditingText || !st.HasSelection {
 			return
 		}
@@ -667,12 +718,12 @@ func registerOverlayShortcuts(c *ui.Context, st *OverlayState) {
 			st.Actions.OnPin(st.Selection, st.annotationItems())
 		}
 	}
-	c.OnWindowShortcut(ui.Ctrl, ui.Key2, pinFn)
-	c.OnWindowShortcut(ui.Ctrl, ui.KeyT, pinFn)
-	c.OnWindowShortcut(ui.Cmd, ui.KeyT, pinFn)
-	c.OnWindowShortcut(0, ui.KeyP, pinFn)
+	ui.Shortcut(ui.Ctrl, ui.Key2, pinFn)
+	ui.Shortcut(ui.Ctrl, ui.KeyT, pinFn)
+	ui.Shortcut(ui.Cmd, ui.KeyT, pinFn)
+	ui.Shortcut(0, ui.KeyP, pinFn)
 
-	c.OnWindowShortcut(ui.Cmd, ui.KeyS, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyS, func() {
 		if st.EditingText || !st.HasSelection {
 			return
 		}
@@ -681,32 +732,32 @@ func registerOverlayShortcuts(c *ui.Context, st *OverlayState) {
 		}
 	})
 
-	c.OnWindowShortcut(ui.Cmd, ui.KeyO, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyO, func() {
 		if st.EditingText || !st.HasSelection {
 			return
 		}
-		triggerOverlayOCR(c, st)
+		triggerOverlayOCR(st)
 	})
 
-	c.OnWindowShortcut(ui.Cmd, ui.KeyZ, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyZ, func() {
 		if st.EditingText || st.Doc == nil {
 			return
 		}
 		if st.Doc.Undo() {
-			c.Invalidate()
+			st.Touch()
 		}
 	})
 
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyZ, func() {
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyZ, func() {
 		if st.EditingText || st.Doc == nil {
 			return
 		}
 		if st.Doc.Redo() {
-			c.Invalidate()
+			st.Touch()
 		}
 	})
 
-	c.OnWindowShortcut(0, ui.KeyC, func() {
+	ui.Shortcut(0, ui.KeyC, func() {
 		if st.EditingText || !st.HasCursor {
 			return
 		}
@@ -727,19 +778,26 @@ func registerOverlayShortcuts(c *ui.Context, st *OverlayState) {
 			return
 		}
 		st.Selection = AdjustSelection1px(st.Selection, st.displayLocalBounds(), dx, dy, resize)
-		c.Invalidate()
+		st.Touch()
 	}
-	c.OnWindowShortcut(0, ui.KeyLeft, func() { nudge(-1, 0, false) })
-	c.OnWindowShortcut(0, ui.KeyRight, func() { nudge(1, 0, false) })
-	c.OnWindowShortcut(0, ui.KeyUp, func() { nudge(0, -1, false) })
-	c.OnWindowShortcut(0, ui.KeyDown, func() { nudge(0, 1, false) })
-	c.OnWindowShortcut(ui.Alt, ui.KeyLeft, func() { nudge(-1, 0, true) })
-	c.OnWindowShortcut(ui.Alt, ui.KeyRight, func() { nudge(1, 0, true) })
-	c.OnWindowShortcut(ui.Alt, ui.KeyUp, func() { nudge(0, -1, true) })
-	c.OnWindowShortcut(ui.Alt, ui.KeyDown, func() { nudge(0, 1, true) })
+	ui.Shortcut(0, ui.KeyLeft, func() { nudge(-1, 0, false) })
+	ui.Shortcut(0, ui.KeyRight, func() { nudge(1, 0, false) })
+	ui.Shortcut(0, ui.KeyUp, func() { nudge(0, -1, false) })
+	ui.Shortcut(0, ui.KeyDown, func() { nudge(0, 1, false) })
+	ui.Shortcut(ui.Alt, ui.KeyLeft, func() { nudge(-1, 0, true) })
+	ui.Shortcut(ui.Alt, ui.KeyRight, func() { nudge(1, 0, true) })
+	ui.Shortcut(ui.Alt, ui.KeyUp, func() { nudge(0, -1, true) })
+	ui.Shortcut(ui.Alt, ui.KeyDown, func() { nudge(0, 1, true) })
 }
 
-func triggerOverlayOCR(c *ui.Context, st *OverlayState) {
+// cancelTextEditing drops the inline text editor and its draft.
+func (st *OverlayState) cancelTextEditing() {
+	st.EditingText = false
+	st.TextDraft.Set("")
+	st.Touch()
+}
+
+func triggerOverlayOCR(st *OverlayState) {
 	if st.Actions.OnOCR == nil || !st.HasSelection || st.OCRLoading {
 		return
 	}
@@ -755,11 +813,11 @@ func triggerOverlayOCR(c *ui.Context, st *OverlayState) {
 		st.OCRLoading = false
 		if err != nil {
 			st.StatusToast = "OCR 识别失败: " + err.Error()
-			c.Invalidate()
+			st.Touch()
 			return
 		}
 		if !st.HasSelection {
-			c.Invalidate()
+			st.Touch()
 			return
 		}
 		st.OCRResult = res
@@ -771,31 +829,32 @@ func triggerOverlayOCR(c *ui.Context, st *OverlayState) {
 			if strings.TrimSpace(formatted) == "" {
 				formatted = "（未识别到文字或二维码）"
 			}
-			st.OCRSelected = formatted
+			st.OCRSelected.Set(formatted)
 		} else {
-			st.OCRSelected = "（未识别到文字或二维码）"
+			st.OCRSelected.Set("（未识别到文字或二维码）")
 		}
-		c.Invalidate()
+		st.Touch()
 	}
 
-	if mygo.App.IsReady() {
-		st.OCRLoading = true
-		st.OCRResult = nil
-		st.OCRSelected = ""
-		st.OCRPanelRect = core.LogicalRect{}
-		st.StatusToast = ""
-		c.Invalidate()
-		go func() {
-			res, err := st.Actions.OnOCR(sel, items)
-			runOnUI(func() {
-				applyResult(res, err)
-			})
-		}()
+	st.OCRLoading = true
+	st.OCRResult = nil
+	st.OCRSelected.Set("")
+	st.OCRPanelRect = core.LogicalRect{}
+	st.StatusToast = ""
+	st.Touch()
+
+	if !mygo.App.IsReady() {
+		// Synchronous path for headless tests, where there is no UI loop to post to.
+		res, err := st.Actions.OnOCR(sel, items)
+		applyResult(res, err)
 		return
 	}
-
-	res, err := st.Actions.OnOCR(sel, items)
-	applyResult(res, err)
+	go func() {
+		res, err := st.Actions.OnOCR(sel, items)
+		runOnUI(func() {
+			applyResult(res, err)
+		})
+	}()
 }
 
 func formatOverlayOCR(st *OverlayState) string {
@@ -826,270 +885,273 @@ func formatOverlayOCR(st *OverlayState) string {
 	return strings.Join(lines, " ")
 }
 
-func handleOverlayInput(c *ui.Context, st *OverlayState, ev ui.InputEvent, boundsW, boundsH float64) bool {
-	bounds := core.LogicalRect{W: boundsW, H: boundsH}
-	pt := core.LogicalPoint{X: float64(ev.X), Y: float64(ev.Y)}
-
-	switch ev.Kind {
-	case ui.InputKeyDown:
-		if ev.Key == ui.KeyUnknown && (ev.Mods&ui.Shift != 0) && !st.ShiftHeld {
-			st.ShiftHeld = true
-			if !st.HasSelection || st.DragMode == "" {
-				st.ColorFmt = (st.ColorFmt + 1) % 3
-				c.Invalidate()
-			}
-			return true
-		}
-	case ui.InputKeyUp:
-		if ev.Mods&ui.Shift == 0 && st.ShiftHeld {
-			st.ShiftHeld = false
-		}
-	case ui.InputScroll:
-		if !st.HasSelection && len(st.SnapCandidates) > 1 {
-			if ev.DY > 0 {
-				st.SnapIndex = (st.SnapIndex + 1) % len(st.SnapCandidates)
-			} else if ev.DY < 0 {
-				st.SnapIndex = (st.SnapIndex - 1 + len(st.SnapCandidates)) % len(st.SnapCandidates)
-			}
-			c.Invalidate()
-			return true
-		}
-	case ui.InputPointerMove:
-		st.Cursor = pt
-		st.HasCursor = true
-		st.ShiftHeld = ev.Mods&ui.Shift != 0
-		st.OptionHeld = ev.Mods&ui.Alt != 0
-		st.RefreshMagnifier()
-
-		if st.DragMode == "" && !st.HasSelection {
-			if st.Actions.OnInspectWindows != nil || st.Actions.OnInspectElements != nil {
-				elems := st.CachedAXElems
-				movedDist := math.Hypot(pt.X-st.LastAXPt.X, pt.Y-st.LastAXPt.Y)
-				if st.Actions.OnInspectElements != nil && (time.Since(st.LastAXInspect) >= 25*time.Millisecond || movedDist >= 12) {
-					elems = st.Actions.OnInspectElements(pt)
-					st.CachedAXElems = elems
-					st.LastAXInspect = time.Now()
-					st.LastAXPt = pt
-				}
-				var wins []core.WindowInfo
-				if st.Actions.OnInspectWindows != nil {
-					wins = st.Actions.OnInspectWindows()
-				}
-				st.RebuildSnapCandidates(st.Display, wins, elems, pt)
-			}
-			c.Invalidate()
-			return true
-		}
-
-		switch st.DragMode {
-		case "select":
-			st.Selection = normalizeRect(st.DragStart, pt, bounds)
-			st.HasSelection = st.Selection.W > 1 || st.Selection.H > 1
-			c.Invalidate()
-			return true
-		case "move_sel":
-			dx := pt.X - st.DragStart.X
-			dy := pt.Y - st.DragStart.Y
-			r := st.DragOriginRect
-			r.X = clampFloat(r.X+dx, 0, maxFloat(0, bounds.W-r.W))
-			r.Y = clampFloat(r.Y+dy, 0, maxFloat(0, bounds.H-r.H))
-			st.Selection = r
-			c.Invalidate()
-			return true
-		case "resize_sel":
-			st.Selection = resizeSelectionRect(st.DragOriginRect, st.DragHandle, pt.X-st.DragStart.X, pt.Y-st.DragStart.Y, bounds)
-			c.Invalidate()
-			return true
-		case "draw":
-			if st.DraftItem != nil {
-				localPt := toRegionLocal(pt, st.Selection)
-				updateDraftAnnotation(st.DraftItem, localPt, ev.Mods&ui.Shift != 0)
-				c.Invalidate()
-			}
-			return true
-		case "move_ann":
-			if st.Doc != nil && st.DragAnnID != 0 {
-				dx := pt.X - st.LastDragPt.X
-				dy := pt.Y - st.LastDragPt.Y
-				st.Doc.MoveItem(st.DragAnnID, dx, dy)
-				st.LastDragPt = pt
-				c.Invalidate()
-			}
-			return true
-		}
-		c.Invalidate()
-		return false
-
-	case ui.InputPointerDown:
-		if ev.Button == 1 {
-			if st.HasSelection {
-				st.HasSelection = false
-				st.Selection = core.LogicalRect{}
-				st.DragMode = ""
-				st.ShowStylePopover = false
-				st.ToolbarRect = core.LogicalRect{}
-				c.Invalidate()
-				return true
-			}
-			if st.Actions.OnCancel != nil {
-				st.Actions.OnCancel()
-			}
-			return true
-		}
-		if ev.Button != 0 {
-			return false
-		}
-		if st.OCRResult != nil && !st.OCRPanelRect.Empty() && st.OCRPanelRect.Contains(pt) {
-			return false
-		}
-		if st.HasSelection && st.DragMode == "" && !st.ToolbarRect.Empty() && st.ToolbarRect.Contains(pt) {
-			return false
-		}
-		st.StatusToast = ""
-		st.Cursor = pt
-		st.HasCursor = true
-
-		// Double-click inside selection confirms & copies when using Select tool.
-		if ev.Clicks >= 2 && st.HasSelection && st.Selection.Contains(pt) &&
-			(st.Doc == nil || st.Doc.ActiveTool() == core.ToolSelect) {
-			if st.Actions.OnCopy != nil {
-				st.Actions.OnCopy(st.Selection, st.annotationItems())
-			}
-			return true
-		}
-
-		if !st.HasSelection {
-			st.DragMode = "select"
-			st.DragStart = pt
-			st.Selection = core.LogicalRect{X: pt.X, Y: pt.Y, W: 0, H: 0}
-			c.Invalidate()
-			return true
-		}
-
-		handle := hitTestResizeHandle(st.Selection, pt)
-		if handle != HandleNone && handle != HandleMove {
-			st.DragMode = "resize_sel"
-			st.DragHandle = handle
-			st.DragStart = pt
-			st.DragOriginRect = st.Selection
-			return true
-		}
-
-		if st.Selection.Contains(pt) {
-			tool := core.ToolSelect
-			if st.Doc != nil {
-				tool = st.Doc.ActiveTool()
-			}
-			if tool == core.ToolSelect {
-				if st.Doc != nil {
-					localPt := toRegionLocal(pt, st.Selection)
-					if id, ok := st.Doc.HitTest(localPt); ok {
-						st.Doc.SelectItem(id)
-						st.DragMode = "move_ann"
-						st.DragAnnID = id
-						st.LastDragPt = pt
-						c.Invalidate()
-						return true
-					}
-					st.Doc.SelectItem(0)
-				}
-				st.DragMode = "move_sel"
-				st.DragStart = pt
-				st.DragOriginRect = st.Selection
-				return true
-			}
-
-			localPt := toRegionLocal(pt, st.Selection)
-			if tool == core.ToolText {
-				st.EditingText = true
-				st.TextDraft = ""
-				st.TextAnchor = localPt
-				st.EditingExistingID = 0
-				c.Invalidate()
-				return true
-			}
-			if tool == core.ToolStepNumber && st.Doc != nil {
-				style := st.Doc.Style()
-				step := st.Doc.NextStepNum()
-				st.Doc.AddItem(core.AnnotationItem{
-					Tool:    core.ToolStepNumber,
-					Points:  []core.LogicalPoint{localPt},
-					Bounds:  core.LogicalRect{X: localPt.X - 14, Y: localPt.Y - 14, W: 28, H: 28},
-					StepNum: step,
-					Style:   style,
-				})
-				c.Invalidate()
-				return true
-			}
-
-			// Start vector shape/brush stroke inside selection.
-			style := DefaultAnnotationStyle()
-			if st.Doc != nil {
-				style = st.Doc.Style()
-			}
-			st.DragMode = "draw"
-			st.DraftItem = &core.AnnotationItem{
-				Tool:   tool,
-				Points: []core.LogicalPoint{localPt, localPt},
-				Bounds: core.LogicalRect{X: localPt.X, Y: localPt.Y, W: 0, H: 0},
-				Style:  style,
-			}
-			c.Invalidate()
-			return true
-		}
-
-		// Click outside existing selection starts a new selection if no annotations yet.
-		if st.Doc == nil || len(st.Doc.Items()) == 0 {
-			st.HasSelection = false
-			st.DragMode = "select"
-			st.DragStart = pt
-			st.Selection = core.LogicalRect{X: pt.X, Y: pt.Y}
-			c.Invalidate()
-			return true
-		}
-
-	case ui.InputPointerUp:
-		mode := st.DragMode
-		st.DragMode = ""
-		switch mode {
-		case "select":
-			if st.Selection.W < 4 && st.Selection.H < 4 {
-				// Click without drag snaps to active window or UI element.
-				if cand, ok := st.ActiveSnap(); ok && !cand.Bounds.Empty() {
-					st.Selection = cand.Bounds.Intersect(bounds)
-					st.HasSelection = !st.Selection.Empty()
-				} else {
-					st.HasSelection = false
-					st.Selection = core.LogicalRect{}
-				}
-			} else {
-				st.HasSelection = true
-			}
-			if st.HasSelection {
-				switch st.Intent {
-				case IntentQuickOCR:
-					triggerOverlayOCR(c, st)
-				case IntentScroll:
-					if st.Actions.OnStartScroll != nil {
-						st.Actions.OnStartScroll(st.Selection)
-					}
-				}
-			}
-			c.Invalidate()
-			return true
-		case "draw":
-			if st.DraftItem != nil && st.Doc != nil {
-				item := *st.DraftItem
-				if item.Bounds.W >= 2 || item.Bounds.H >= 2 || len(item.Points) >= 2 {
-					st.Doc.AddItem(item)
-				}
-			}
-			st.DraftItem = nil
-			c.Invalidate()
-			return true
+// overlayBounds returns the canvas bounds in display-local logical coordinates.
+func overlayBounds(st *OverlayState) core.LogicalRect {
+	if st.canvas.Valid() {
+		if r := st.canvas.Bounds(); r.W > 0 && r.H > 0 {
+			return core.LogicalRect{W: float64(r.W), H: float64(r.H)}
 		}
 	}
-	return false
+	return st.displayLocalBounds()
+}
+
+// rebuildSnapAt refreshes the snap candidates under pt, throttling the control inspection.
+func (st *OverlayState) rebuildSnapAt(pt core.LogicalPoint) {
+	if st.Actions.OnInspectWindows == nil && st.Actions.OnInspectElements == nil {
+		return
+	}
+	elems := st.CachedAXElems
+	movedDist := math.Hypot(pt.X-st.LastAXPt.X, pt.Y-st.LastAXPt.Y)
+	if st.Actions.OnInspectElements != nil && (time.Since(st.LastAXInspect) >= 25*time.Millisecond || movedDist >= 12) {
+		elems = st.Actions.OnInspectElements(pt)
+		st.CachedAXElems = elems
+		st.LastAXInspect = time.Now()
+		st.LastAXPt = pt
+	}
+	var wins []core.WindowInfo
+	if st.Actions.OnInspectWindows != nil {
+		wins = st.Actions.OnInspectWindows()
+	}
+	st.RebuildSnapCandidates(st.Display, wins, elems, pt)
+}
+
+// handleOverlayHover follows the unpressed pointer: the magnifier sample and, before a
+// selection exists, the window / control snap candidates under the cursor.
+func handleOverlayHover(st *OverlayState, x, y float32) {
+	pt := core.LogicalPoint{X: float64(x), Y: float64(y)}
+	st.Cursor = pt
+	st.HasCursor = true
+	st.RefreshMagnifier()
+	if st.DragMode == "" && !st.HasSelection {
+		st.rebuildSnapAt(pt)
+	}
+	st.Touch()
+}
+
+// handleOverlayScroll cycles the snap candidates with the wheel before a selection exists.
+func handleOverlayScroll(st *OverlayState, ev ui.ScrollEvent) bool {
+	if st.HasSelection || len(st.SnapCandidates) <= 1 {
+		return false
+	}
+	switch {
+	case ev.DY > 0:
+		st.SnapIndex = (st.SnapIndex + 1) % len(st.SnapCandidates)
+	case ev.DY < 0:
+		st.SnapIndex = (st.SnapIndex - 1 + len(st.SnapCandidates)) % len(st.SnapCandidates)
+	default:
+		return true
+	}
+	st.Touch()
+	return true
+}
+
+// handleOverlayPointer runs the press, drag-move and release logic of the selection canvas.
+func handleOverlayPointer(st *OverlayState, ev ui.PointerEvent) {
+	pt := core.LogicalPoint{X: float64(ev.X), Y: float64(ev.Y)}
+	switch ev.Kind {
+	case ui.PointerPress:
+		overlayPress(st, ev, pt)
+	case ui.PointerMove:
+		overlayDragMove(st, ev, pt)
+	case ui.PointerRelease, ui.PointerCancel:
+		overlayRelease(st)
+	}
+	st.Touch()
+}
+
+func overlayPress(st *OverlayState, ev ui.PointerEvent, pt core.LogicalPoint) {
+	if ev.Button == 1 {
+		if st.HasSelection {
+			st.HasSelection = false
+			st.Selection = core.LogicalRect{}
+			st.DragMode = ""
+			st.ShowStylePopover = false
+			st.ToolbarRect = core.LogicalRect{}
+			return
+		}
+		if st.Actions.OnCancel != nil {
+			st.Actions.OnCancel()
+		}
+		return
+	}
+	if ev.Button != 0 {
+		return
+	}
+	if st.OCRResult != nil && !st.OCRPanelRect.Empty() && st.OCRPanelRect.Contains(pt) {
+		return
+	}
+	if st.HasSelection && st.DragMode == "" && !st.ToolbarRect.Empty() && st.ToolbarRect.Contains(pt) {
+		return
+	}
+	st.StatusToast = ""
+	st.Cursor = pt
+	st.HasCursor = true
+
+	// Double-click inside selection confirms & copies when using Select tool.
+	if ev.Clicks >= 2 && st.HasSelection && st.Selection.Contains(pt) && st.activeTool() == core.ToolSelect {
+		if st.Actions.OnCopy != nil {
+			st.Actions.OnCopy(st.Selection, st.annotationItems())
+		}
+		return
+	}
+
+	if !st.HasSelection {
+		st.DragMode = "select"
+		st.DragStart = pt
+		st.Selection = core.LogicalRect{X: pt.X, Y: pt.Y}
+		return
+	}
+
+	handle := hitTestResizeHandle(st.Selection, pt)
+	if handle != HandleNone && handle != HandleMove {
+		st.DragMode = "resize_sel"
+		st.DragHandle = handle
+		st.DragStart = pt
+		st.DragOriginRect = st.Selection
+		return
+	}
+
+	if st.Selection.Contains(pt) {
+		tool := st.activeTool()
+		if tool == core.ToolSelect {
+			if st.Doc != nil {
+				localPt := toRegionLocal(pt, st.Selection)
+				if id, ok := st.Doc.HitTest(localPt); ok {
+					st.Doc.SelectItem(id)
+					st.DragMode = "move_ann"
+					st.DragAnnID = id
+					st.LastDragPt = pt
+					return
+				}
+				st.Doc.SelectItem(0)
+			}
+			st.DragMode = "move_sel"
+			st.DragStart = pt
+			st.DragOriginRect = st.Selection
+			return
+		}
+
+		localPt := toRegionLocal(pt, st.Selection)
+		if tool == core.ToolText {
+			st.EditingText = true
+			st.TextDraft.Set("")
+			st.TextAnchor = localPt
+			st.EditingExistingID = 0
+			return
+		}
+		if tool == core.ToolStepNumber && st.Doc != nil {
+			style := st.Doc.Style()
+			step := st.Doc.NextStepNum()
+			st.Doc.AddItem(core.AnnotationItem{
+				Tool:    core.ToolStepNumber,
+				Points:  []core.LogicalPoint{localPt},
+				Bounds:  core.LogicalRect{X: localPt.X - 14, Y: localPt.Y - 14, W: 28, H: 28},
+				StepNum: step,
+				Style:   style,
+			})
+			return
+		}
+
+		// Start vector shape/brush stroke inside selection.
+		style := DefaultAnnotationStyle()
+		if st.Doc != nil {
+			style = st.Doc.Style()
+		}
+		st.DragMode = "draw"
+		st.DraftItem = &core.AnnotationItem{
+			Tool:   tool,
+			Points: []core.LogicalPoint{localPt, localPt},
+			Bounds: core.LogicalRect{X: localPt.X, Y: localPt.Y, W: 0, H: 0},
+			Style:  style,
+		}
+		return
+	}
+
+	// Click outside existing selection starts a new selection if no annotations yet.
+	if st.Doc == nil || len(st.Doc.Items()) == 0 {
+		st.HasSelection = false
+		st.DragMode = "select"
+		st.DragStart = pt
+		st.Selection = core.LogicalRect{X: pt.X, Y: pt.Y}
+	}
+}
+
+func overlayDragMove(st *OverlayState, ev ui.PointerEvent, pt core.LogicalPoint) {
+	if st.DragMode == "" {
+		// A press that started no drag (on a floating panel's area) still tracks
+		// the snap candidates under the pointer.
+		if !st.HasSelection {
+			st.rebuildSnapAt(pt)
+		}
+		return
+	}
+	bounds := overlayBounds(st)
+
+	switch st.DragMode {
+	case "select":
+		st.Selection = normalizeRect(st.DragStart, pt, bounds)
+		st.HasSelection = st.Selection.W > 1 || st.Selection.H > 1
+	case "move_sel":
+		dx := pt.X - st.DragStart.X
+		dy := pt.Y - st.DragStart.Y
+		r := st.DragOriginRect
+		r.X = clampFloat(r.X+dx, 0, maxFloat(0, bounds.W-r.W))
+		r.Y = clampFloat(r.Y+dy, 0, maxFloat(0, bounds.H-r.H))
+		st.Selection = r
+	case "resize_sel":
+		st.Selection = resizeSelectionRect(st.DragOriginRect, st.DragHandle, pt.X-st.DragStart.X, pt.Y-st.DragStart.Y, bounds)
+	case "draw":
+		if st.DraftItem != nil {
+			localPt := toRegionLocal(pt, st.Selection)
+			updateDraftAnnotation(st.DraftItem, localPt, ev.Mods&ui.Shift != 0)
+		}
+	case "move_ann":
+		if st.Doc != nil && st.DragAnnID != 0 {
+			dx := pt.X - st.LastDragPt.X
+			dy := pt.Y - st.LastDragPt.Y
+			st.Doc.MoveItem(st.DragAnnID, dx, dy)
+			st.LastDragPt = pt
+		}
+	}
+}
+
+func overlayRelease(st *OverlayState) {
+	mode := st.DragMode
+	st.DragMode = ""
+	switch mode {
+	case "select":
+		bounds := overlayBounds(st)
+		if st.Selection.W < 4 && st.Selection.H < 4 {
+			// Click without drag snaps to active window or UI element.
+			if cand, ok := st.ActiveSnap(); ok && !cand.Bounds.Empty() {
+				st.Selection = cand.Bounds.Intersect(bounds)
+				st.HasSelection = !st.Selection.Empty()
+			} else {
+				st.HasSelection = false
+				st.Selection = core.LogicalRect{}
+			}
+		} else {
+			st.HasSelection = true
+		}
+		if st.HasSelection {
+			switch st.Intent {
+			case IntentQuickOCR:
+				triggerOverlayOCR(st)
+			case IntentScroll:
+				if st.Actions.OnStartScroll != nil {
+					st.Actions.OnStartScroll(st.Selection)
+				}
+			}
+		}
+	case "draw":
+		if st.DraftItem != nil && st.Doc != nil {
+			item := *st.DraftItem
+			if item.Bounds.W >= 2 || item.Bounds.H >= 2 || len(item.Points) >= 2 {
+				st.Doc.AddItem(item)
+			}
+		}
+		st.DraftItem = nil
+	}
 }
 
 func drawOverlayCanvas(p *ui.Painter, st *OverlayState, full ui.Rect) {
@@ -1119,15 +1181,15 @@ func drawOverlayCanvas(p *ui.Painter, st *OverlayState, full ui.Rect) {
 	if !st.HasSelection {
 		if cand, ok := st.ActiveSnap(); ok && !cand.Bounds.Empty() {
 			sr := toUIRect(cand.Bounds)
-			p.Fill(sr, ui.RGBA(56, 152, 255, 0.06), 2)
+			p.Fill(sr, s.RGBA(56, 152, 255, 0.06), 2)
 			outer := ui.Rect{
 				X: maxFloat32(0, sr.X-1),
 				Y: maxFloat32(0, sr.Y-1),
 				W: minFloat32(full.W, sr.W+2),
 				H: minFloat32(full.H, sr.H+2),
 			}
-			p.Stroke(outer, ui.RGBA(255, 255, 255, 0.55), 2, 1)
-			p.Stroke(sr, ThemeTokens.SnapBorder, 2, 2)
+			p.Border(outer, s.RGBA(255, 255, 255, 0.55), 1, 2)
+			p.Border(sr, ThemeTokens.SnapBorder, 2, 2)
 			if cand.Label != "" {
 				tagText := cand.Label
 				if len(st.SnapCandidates) > 1 {
@@ -1155,8 +1217,8 @@ func drawOverlayCanvas(p *ui.Painter, st *OverlayState, full ui.Rect) {
 			}
 		})
 
-		p.Stroke(ui.Rect{X: sel.X - 0.5, Y: sel.Y - 0.5, W: sel.W + 1, H: sel.H + 1}, ui.RGBA(255, 255, 255, 0.45), 0, 1)
-		p.Stroke(sel, ThemeTokens.SelectionBorder, 0, 1.5)
+		p.Border(ui.Rect{X: sel.X - 0.5, Y: sel.Y - 0.5, W: sel.W + 1, H: sel.H + 1}, s.RGBA(255, 255, 255, 0.45), 1, 0)
+		p.Border(sel, ThemeTokens.SelectionBorder, 1.5, 0)
 		drawResizeHandles(p, sel)
 
 		// Size pill above or inside top-left of selection.
@@ -1185,7 +1247,7 @@ func drawOverlayCanvas(p *ui.Painter, st *OverlayState, full ui.Rect) {
 	}
 }
 
-func drawFourBandMask(p *ui.Painter, full, hole ui.Rect, mask ui.Color) {
+func drawFourBandMask(p *ui.Painter, full, hole ui.Rect, mask s.Color) {
 	x1 := clampFloat32(hole.X, 0, full.W)
 	y1 := clampFloat32(hole.Y, 0, full.H)
 	x2 := clampFloat32(hole.X+hole.W, 0, full.W)
@@ -1220,7 +1282,7 @@ func drawResizeHandles(p *ui.Painter, sel ui.Rect) {
 	for _, pt := range pts {
 		hr := ui.Rect{X: pt[0] - half, Y: pt[1] - half, W: hs, H: hs}
 		p.Fill(hr, ThemeTokens.HandleFill, 2)
-		p.Stroke(hr, ThemeTokens.HandleStroke, 2, 1.2)
+		p.Border(hr, ThemeTokens.HandleStroke, 1.2, 2)
 	}
 }
 
@@ -1255,7 +1317,7 @@ func drawMagnifierHUD(p *ui.Painter, st *OverlayState, full ui.Rect) {
 	DrawGlassPanel(p, hudRect, 10)
 
 	gridRect := ui.Rect{X: hudX + pad, Y: hudY + pad, W: gridPx, H: gridPx}
-	p.Fill(gridRect, ui.RGB(14, 16, 20), 6)
+	p.Fill(gridRect, s.RGB(14, 16, 20), 6)
 
 	sample := st.Magnifier
 	if sample == nil {
@@ -1293,8 +1355,8 @@ func drawMagnifierHUD(p *ui.Painter, st *OverlayState, full ui.Rect) {
 	for i := 1; i < gridN; i++ {
 		gx := gridRect.X + float32(i)*cellSize
 		gy := gridRect.Y + float32(i)*cellSize
-		p.Line(gx, gridRect.Y, gx, gridRect.Y+gridPx, 0.5, ui.RGBA(255, 255, 255, 0.14))
-		p.Line(gridRect.X, gy, gridRect.X+gridPx, gy, 0.5, ui.RGBA(255, 255, 255, 0.14))
+		p.Line(gx, gridRect.Y, gx, gridRect.Y+gridPx, 0.5, s.RGBA(255, 255, 255, 0.14))
+		p.Line(gridRect.X, gy, gridRect.X+gridPx, gy, 0.5, s.RGBA(255, 255, 255, 0.14))
 	}
 	centerCell := ui.Rect{
 		X: gridRect.X + 5*cellSize,
@@ -1302,8 +1364,8 @@ func drawMagnifierHUD(p *ui.Painter, st *OverlayState, full ui.Rect) {
 		W: cellSize,
 		H: cellSize,
 	}
-	p.Stroke(centerCell, ThemeTokens.Accent, 0, 1.5)
-	p.Stroke(gridRect, ThemeTokens.BorderBright, 6, 1)
+	p.Border(centerCell, ThemeTokens.Accent, 1.5, 0)
+	p.Border(gridRect, ThemeTokens.BorderBright, 1, 6)
 
 	// Info area: coordinates, color swatch + formatted color, shortcut hint.
 	infoY := gridRect.Y + gridPx + 6
@@ -1313,15 +1375,15 @@ func drawMagnifierHUD(p *ui.Painter, st *OverlayState, full ui.Rect) {
 	}
 
 	coordText := fmt.Sprintf("(%d, %d)", int(math.Round(st.Cursor.X)), int(math.Round(st.Cursor.Y)))
-	p.Text(hudX+pad, infoY, coordText, 10.5, ThemeTokens.TextSecondary)
+	drawText(p, hudX+pad, infoY, coordText, 10.5, ThemeTokens.TextSecondary)
 
 	swatchRect := ui.Rect{X: hudX + pad, Y: infoY + 17, W: 14, H: 14}
 	p.Fill(swatchRect, ToUIColor(centerCol), 3)
-	p.Stroke(swatchRect, ThemeTokens.BorderBright, 3, 1)
+	p.Border(swatchRect, ThemeTokens.BorderBright, 1, 3)
 
 	colorStr := FormatColor(centerCol, st.ColorFmt)
-	p.Text(hudX+pad+18, infoY+17, colorStr, 10.5, ThemeTokens.TextPrimary)
-	p.Text(hudX+pad, infoY+36, "C 复制 · Shift 切换", 9.5, ThemeTokens.TextMuted)
+	drawText(p, hudX+pad+18, infoY+17, colorStr, 10.5, ThemeTokens.TextPrimary)
+	drawText(p, hudX+pad, infoY+36, "C 复制 · Shift 切换", 9.5, ThemeTokens.TextMuted)
 }
 
 func drawAnnotationItem(p *ui.Painter, sel core.LogicalRect, item core.AnnotationItem, selected bool) {
@@ -1339,12 +1401,12 @@ func drawAnnotationItem(p *ui.Painter, sel core.LogicalRect, item core.Annotatio
 
 	switch item.Tool {
 	case core.ToolRect:
-		p.Stroke(r, col, 0, sw)
+		p.Border(r, col, sw, 0)
 	case core.ToolRoundRect:
-		p.Stroke(r, col, 8, sw)
+		p.Border(r, col, sw, 8)
 	case core.ToolEllipse:
 		rad := minFloat32(r.W, r.H) / 2
-		p.Stroke(r, col, rad, sw)
+		p.Border(r, col, sw, rad)
 	case core.ToolLine:
 		if len(item.Points) >= 2 {
 			p0, p1 := item.Points[0], item.Points[len(item.Points)-1]
@@ -1373,11 +1435,12 @@ func drawAnnotationItem(p *ui.Painter, sel core.LogicalRect, item core.Annotatio
 			p.StrokePolyline(pts, width, strokeCol)
 		}
 	case core.ToolText:
-		fs := float32(item.Style.FontSize)
+		annStyle := item.Style
+		fs := float32(annStyle.FontSize)
 		if fs <= 0 {
 			fs = 16
 		}
-		p.Text(r.X, r.Y, item.Text, fs, col)
+		drawText(p, r.X, r.Y, item.Text, fs, col)
 	case core.ToolMosaic:
 		block := float32(max(8, item.Style.MosaicBlock))
 		for y := r.Y; y < r.Y+r.H; y += block {
@@ -1388,12 +1451,12 @@ func drawAnnotationItem(p *ui.Painter, sel core.LogicalRect, item core.Annotatio
 				if (int((x-r.X)/block)+int((y-r.Y)/block))%2 == 0 {
 					shade = 150
 				}
-				p.Fill(ui.Rect{X: x, Y: y, W: bw, H: bh}, ui.RGBA(shade, shade+8, shade+16, 0.78), 0)
+				p.Fill(ui.Rect{X: x, Y: y, W: bw, H: bh}, s.RGBA(shade, shade+8, shade+16, 0.78), 0)
 			}
 		}
 		p.StrokeDashed(r, ThemeTokens.BorderBright, 2, 1)
 	case core.ToolBlur:
-		p.Fill(r, ui.RGBA(220, 228, 240, 0.42), 6)
+		p.Fill(r, s.RGBA(220, 228, 240, 0.42), 6)
 		p.StrokeDashed(r, ThemeTokens.BorderBright, 6, 1)
 	case core.ToolStepNumber:
 		cx := r.X + r.W/2
@@ -1404,10 +1467,10 @@ func drawAnnotationItem(p *ui.Painter, sel core.LogicalRect, item core.Annotatio
 		}
 		badge := ui.Rect{X: cx - 13, Y: cy - 13, W: 26, H: 26}
 		p.Fill(badge, col, 13)
-		p.Stroke(badge, ui.RGB(255, 255, 255), 13, 1.5)
+		p.Border(badge, s.RGB(255, 255, 255), 1.5, 13)
 		label := fmt.Sprintf("%d", item.StepNum)
 		tx := cx - float32(len(label))*3.5
-		p.Text(tx, cy-7, label, 13, ui.RGB(255, 255, 255))
+		drawText(p, tx, cy-7, label, 13, s.RGB(255, 255, 255))
 	}
 
 	if selected {
@@ -1416,7 +1479,7 @@ func drawAnnotationItem(p *ui.Painter, sel core.LogicalRect, item core.Annotatio
 	}
 }
 
-func drawArrowHead(p *ui.Painter, x0, y0, x1, y1, sw float32, col ui.Color) {
+func drawArrowHead(p *ui.Painter, x0, y0, x1, y1, sw float32, col s.Color) {
 	dx := float64(x1 - x0)
 	dy := float64(y1 - y0)
 	length := math.Hypot(dx, dy)
@@ -1435,11 +1498,15 @@ func drawArrowHead(p *ui.Painter, x0, y0, x1, y1, sw float32, col ui.Color) {
 	p.FillPath(&path, col)
 }
 
-func overlayOCRResultPanel(c *ui.Context, st *OverlayState, winW, winH float32) {
+func overlayOCRResultPanel(st *OverlayState) {
+	c := ui.Current()
+	winW, winH := overlayWinSizeOnce(st)
 	panelW := minFloat32(400, winW-32)
 	panelH := minFloat32(310, winH-48)
 	panelX := maxFloat32(16, winW-panelW-16)
 	panelY := float32(16)
+	// The panel is made for one result and goes when it does, so the barcode row is
+	// read once; only the selected text and the layout mode change underneath it.
 	st.OCRPanelRect = core.LogicalRect{
 		X: float64(panelX),
 		Y: float64(panelY),
@@ -1447,126 +1514,97 @@ func overlayOCRResultPanel(c *ui.Context, st *OverlayState, winW, winH float32) 
 		H: float64(panelH),
 	}
 
-	runeCount := len([]rune(strings.TrimSpace(st.OCRSelected)))
 	closePanel := func() {
 		st.OCRResult = nil
-		st.OCRSelected = ""
+		st.OCRSelected.Set("")
 		st.OCRPanelRect = core.LogicalRect{}
-		c.Invalidate()
+		st.Touch()
+	}
+	layoutModeLabel := func() string {
+		st.ver.Get()
+		if st.OCRLayoutMode == core.LayoutPreserveLines {
+			return "保留换行"
+		}
+		return "智能分段"
 	}
 
-	ui.Column(c).
-		Absolute().
-		Left(panelX).
-		Top(panelY).
-		Width(panelW).
-		Height(panelH).
-		Padding(12).
-		Gap(8).
-		Radius(12).
-		Background(ThemeTokens.SurfaceElevated).
-		Border(1, ThemeTokens.BorderBright).
-		Shadow(0, 10, 24, 0, ThemeTokens.ShadowColor).
-		ZIndex(25).
+	ui.Column().
+		Style(s.Position(s.Absolute), s.Left(panelX), s.Top(panelY), s.Width(panelW), s.Height(panelH), s.Padding(12), s.Gap(8), s.Radius(12), s.Background(ThemeTokens.SurfaceElevated), s.BorderWidth(1), s.BorderColor(ThemeTokens.BorderBright), s.Shadow(s.BoxShadow{X: 0, Y: 10, Blur: 24, Spread: 0, Color: ThemeTokens.ShadowColor}), s.ZIndex(25)).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
-					ui.Text(c, "离线 OCR 识别结果").FontSize(13).FontWeight(600).TextColor(ThemeTokens.TextPrimary)
-					if runeCount > 0 {
-						ui.Box(c).
-							Padding(2, 6).
-							Radius(9).
-							Background(ThemeTokens.AccentSoft).
-							Children(func() {
-								ui.Textf(c, "%d 字", runeCount).FontSize(10.5).FontWeight(600).TextColor(ThemeTokens.Accent)
-							})
-					}
+			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Row().Style(s.Align(s.Center), s.Gap(6)).Children(func() {
+					ui.Text("离线 OCR 识别结果").Style(s.FontSize(13), s.FontWeight(600), s.TextColor(ThemeTokens.TextPrimary))
+					ui.Text(func() string {
+						st.ver.Get()
+						n := len([]rune(strings.TrimSpace(st.OCRSelected.Get())))
+						if n <= 0 {
+							return ""
+						}
+						return fmt.Sprintf("%d 字", n)
+					}).Style(s.Padding(2, 6), s.Radius(9), s.Background(ThemeTokens.AccentSoft), s.FontSize(10.5), s.FontWeight(600), s.TextColor(ThemeTokens.Accent))
 				})
-				ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
-					modeLabel := "智能分段"
-					if st.OCRLayoutMode == core.LayoutPreserveLines {
-						modeLabel = "保留换行"
-					}
-					ocrPanelPillButton(c, modeLabel, false, func() {
+				ui.Row().Style(s.Gap(6), s.Align(s.Center)).Children(func() {
+					ocrPanelPillButton(layoutModeLabel, false, func() {
 						if st.OCRLayoutMode == core.LayoutSmartMerge {
 							st.OCRLayoutMode = core.LayoutPreserveLines
 						} else {
 							st.OCRLayoutMode = core.LayoutSmartMerge
 						}
-						st.OCRSelected = formatOverlayOCR(st)
-						c.Invalidate()
+						st.OCRSelected.Set(formatOverlayOCR(st))
+						st.Touch()
 					})
-					ocrPanelPillButton(c, "复制全文", true, func() {
-						c.WriteClipboard(st.OCRSelected)
+					ocrPanelPillButton("复制全文", true, func() {
+						text := st.OCRSelected.Peek()
+						c.WriteClipboard(text)
 						if st.Actions.OnCopyText != nil {
-							st.Actions.OnCopyText(st.OCRSelected)
+							st.Actions.OnCopyText(text)
 						}
 						st.StatusToast = "已复制 OCR 文本"
-						c.Invalidate()
+						st.Touch()
 					})
-					ocrPanelPillButton(c, "✕", false, closePanel)
+					ocrPanelPillButton("✕", false, closePanel)
 				})
 			})
 
 			if st.OCRResult != nil && len(st.OCRResult.Barcodes) > 0 {
 				payload := st.OCRResult.Barcodes[0].Payload
-				ui.Row(c).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
-					Padding(6, 8).
-					Radius(8).
-					Background(ThemeTokens.SurfaceCard).
-					Border(1, ThemeTokens.BorderSubtle).
-					Gap(8).
+				ui.Row().
+					Style(s.Align(s.Center), s.Justify(s.SpaceBetween), s.Padding(6, 8), s.Radius(8), s.Background(ThemeTokens.SurfaceCard), s.BorderWidth(1), s.BorderColor(ThemeTokens.BorderSubtle), s.Gap(8)).
 					Children(func() {
-						ui.Text(c, "二维码: "+truncateRunes(payload, 32)).
-							Grow(1).
-							FontSize(11.5).
-							TextColor(ThemeTokens.TextSecondary)
-						ocrPanelPillButton(c, "复制码值", false, func() {
+						ui.Text("二维码: "+truncateRunes(payload, 32)).
+							Style(s.Grow(1), s.FontSize(11.5), s.TextColor(ThemeTokens.TextSecondary))
+						ocrPanelPillButton("复制码值", false, func() {
 							c.WriteClipboard(payload)
 							if st.Actions.OnCopyText != nil {
 								st.Actions.OnCopyText(payload)
 							}
 							st.StatusToast = "已复制二维码内容"
-							c.Invalidate()
+							st.Touch()
 						})
 					})
 			}
 
-			ui.TextArea(c, &st.OCRSelected).
-				Grow(1).
-				Padding(8).
-				Radius(8).
-				Background(ThemeTokens.SurfaceCard).
-				TextColor(ThemeTokens.TextPrimary).
-				FontSize(12.5)
+			ui.TextArea(st.OCRSelected).
+				Style(s.Grow(1), s.Padding(8), s.Radius(8), s.Background(ThemeTokens.SurfaceCard), s.TextColor(ThemeTokens.TextPrimary), s.FontSize(12.5))
 		})
 }
 
-func ocrPanelPillButton(c *ui.Context, label string, primary bool, onClick func()) {
+func ocrPanelPillButton[V ui.StringValue](label V, primary bool, onClick func()) {
 	bg := ThemeTokens.SurfaceCard
 	fg := ThemeTokens.TextPrimary
 	border := ThemeTokens.BorderSubtle
 	if primary {
 		bg = ThemeTokens.Accent
-		fg = ui.RGB(255, 255, 255)
+		fg = s.RGB(255, 255, 255)
 		border = ThemeTokens.Accent
 	}
-	btn := ui.ButtonBase(c).
-		Height(24).
-		Shrink(0).
-		Padding(0, 8).
-		Radius(6).
-		Background(bg).
-		Border(1, border).
-		AlignItems(ui.Center).
-		Justify(ui.Center)
-	if !primary && btn.Hovered() {
-		btn.Background(ThemeTokens.SurfaceHover)
+	btn := ui.ButtonBase().
+		Style(s.Height(24), s.NoShrink(true), s.Padding(0, 8), s.Radius(6), s.Background(bg), s.BorderWidth(1), s.BorderColor(border), s.Align(s.Center), s.Justify(s.Center))
+	if !primary {
+		btn.Style(s.Hover(s.Background(ThemeTokens.SurfaceHover)))
 	}
 	btn.OnClick(onClick).Children(func() {
-		ui.Text(c, label).FontSize(11).FontWeight(600).TextColor(fg)
+		ui.Text(label).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(fg))
 	})
 }
 

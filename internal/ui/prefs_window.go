@@ -9,6 +9,7 @@ import (
 
 	"github.com/10166/pingo/internal/core"
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -24,6 +25,10 @@ const (
 )
 
 // PrefsState holds mutable preference form state for the native Settings window.
+//
+// The plain fields are what the controller and tests read and write. The
+// signals hold what the controls show, and ver counts changes to the rest,
+// which the view follows: change a plain field, then call Touch.
 type PrefsState struct {
 	Config          core.Config
 	Conflicts       []string
@@ -33,15 +38,26 @@ type PrefsState struct {
 	MaxEntriesText  string
 	StatusMessage   string
 	StatusIsError   bool
-	ActiveTab       string
-	AppearanceIndex int // 0=system, 1=light, 2=dark
-	FormatIndex     int // 0=PNG, 1=JPEG, 2=WebP
-	IntervalIndex   int // 0=24h, 1=72h, 2=168h
+	ActiveTab       string // general, hotkeys, export, permissions, updates; see SetTab
 	UpdateInfo      *core.UpdateInfo
 	CheckingUpdates bool
 	UpdateError     string
 	AppVersion      string
 	Actions         PrefsActions
+
+	AppearanceIndex *ui.Signal[int] // 0=system, 1=light, 2=dark
+	FormatIndex     *ui.Signal[int] // 0=PNG, 1=JPEG, 2=WebP
+	IntervalIndex   *ui.Signal[int] // 0=24h, 1=72h, 2=168h
+	JPEGQuality     *ui.Signal[float64]
+	LaunchAtLogin   *ui.Signal[bool]
+	AutoCopyOnDone  *ui.Signal[bool]
+	HistoryEnabled  *ui.Signal[bool]
+	RetinaScale     *ui.Signal[bool]
+	AutoCheckUpdate *ui.Signal[bool]
+	SaveDir         *ui.Signal[string]
+	NameTemplate    *ui.Signal[string]
+
+	ver *ui.Signal[uint64]
 }
 
 // NewPrefsState constructs a PrefsState initialized from PrefsActions.
@@ -64,45 +80,90 @@ func NewPrefsState(actions PrefsActions) *PrefsState {
 		ver = "1.1.0"
 	}
 	st := &PrefsState{
-		Config:      cfg,
-		Permissions: perms,
-		ActiveTab:   prefsTabGeneral,
-		AppVersion:  ver,
-		Actions:     actions,
+		Config:          cfg,
+		Permissions:     perms,
+		ActiveTab:       prefsTabGeneral,
+		AppVersion:      ver,
+		Actions:         actions,
+		AppearanceIndex: ui.NewSignal(0),
+		FormatIndex:     ui.NewSignal(0),
+		IntervalIndex:   ui.NewSignal(0),
+		JPEGQuality:     ui.NewSignal(90.0),
+		LaunchAtLogin:   ui.NewSignal(false),
+		AutoCopyOnDone:  ui.NewSignal(false),
+		HistoryEnabled:  ui.NewSignal(false),
+		RetinaScale:     ui.NewSignal(false),
+		AutoCheckUpdate: ui.NewSignal(false),
+		SaveDir:         ui.NewSignal(""),
+		NameTemplate:    ui.NewSignal(""),
+		ver:             ui.NewSignal(uint64(0)),
 	}
 	st.syncDerivedFields()
 	st.RefreshConflicts()
 	return st
 }
 
+// syncDerivedFields copies Config into the signals the controls hold.
 func (st *PrefsState) syncDerivedFields() {
+	st.AppearanceIndex.Set(appearanceToIndex(st.Config.Appearance))
+	st.FormatIndex.Set(formatToIndex(st.Config.Export.Format))
 	st.FormatChoice = formatToLabel(st.Config.Export.Format)
-	st.FormatIndex = formatToIndex(st.Config.Export.Format)
-	st.AppearanceIndex = appearanceToIndex(st.Config.Appearance)
-	st.IntervalIndex = intervalToIndex(st.Config.Update.IntervalHours)
+	st.IntervalIndex.Set(intervalToIndex(st.Config.Update.IntervalHours))
+	q := float64(st.Config.Export.JPEGQuality)
+	if q < 10 {
+		q = 90
+	}
+	st.JPEGQuality.Set(q)
+	st.LaunchAtLogin.Set(st.Config.LaunchAtLogin)
+	st.AutoCopyOnDone.Set(st.Config.AutoCopyOnDone)
+	st.HistoryEnabled.Set(st.Config.History.Enabled)
+	st.RetinaScale.Set(st.Config.Export.RetinaScale)
+	st.AutoCheckUpdate.Set(st.Config.Update.AutoCheck)
+	st.SaveDir.Set(st.Config.Export.SaveDir)
+	st.NameTemplate.Set(st.Config.Export.NameTemplate)
 	st.MaxEntriesText = fmt.Sprintf("%d", st.Config.History.MaxEntries)
+}
+
+// Touch marks the state changed, for a plain field that the view shows: what
+// reads it updates. Run it on the UI thread, after the change.
+func (st *PrefsState) Touch() {
+	if st == nil || st.ver == nil {
+		return
+	}
+	st.ver.Update(func(v uint64) uint64 { return v + 1 })
+}
+
+// SetTab makes tab the pane the Settings window shows, giving up a shortcut
+// recording. "" is the general pane.
+func (st *PrefsState) SetTab(tab string) {
+	if tab == "" {
+		tab = prefsTabGeneral
+	}
+	st.ActiveTab = tab
+	st.RecordingField = ""
+	st.Touch()
 }
 
 // RefreshConflicts runs hotkey conflict checks against Config.Hotkeys.
 func (st *PrefsState) RefreshConflicts() {
 	if st.Actions.CheckHotkeyConflicts != nil {
 		st.Conflicts = st.Actions.CheckHotkeyConflicts(st.Config.Hotkeys)
-		return
+	} else {
+		st.Conflicts = detectBasicHotkeyConflicts(st.Config.Hotkeys)
 	}
-	st.Conflicts = detectBasicHotkeyConflicts(st.Config.Hotkeys)
+	st.Touch()
 }
 
-func (st *PrefsState) persist(c *ui.Context, msg string) {
-	st.Config.Export.Format = indexToFormat(st.FormatIndex)
+// persist writes the controls' choices into Config, saves it and shows msg.
+func (st *PrefsState) persist(msg string) {
+	st.Config.Export.Format = indexToFormat(st.FormatIndex.Peek())
 	st.FormatChoice = formatToLabel(st.Config.Export.Format)
 	st.MaxEntriesText = fmt.Sprintf("%d", st.Config.History.MaxEntries)
 	if st.Actions.SaveConfig != nil {
 		if err := st.Actions.SaveConfig(st.Config); err != nil {
 			st.StatusMessage = "保存失败：" + err.Error()
 			st.StatusIsError = true
-			if c != nil {
-				c.Invalidate()
-			}
+			st.Touch()
 			return
 		}
 	}
@@ -112,9 +173,7 @@ func (st *PrefsState) persist(c *ui.Context, msg string) {
 	} else {
 		st.StatusMessage = "已保存"
 	}
-	if c != nil {
-		c.Invalidate()
-	}
+	st.Touch()
 }
 
 // PrefsWindowController manages the native Preferences window.
@@ -140,7 +199,6 @@ func (pc *PrefsWindowController) State() *PrefsState {
 func (pc *PrefsWindowController) SetUpdateResult(info *core.UpdateInfo, err error) {
 	pc.mu.Lock()
 	st := pc.state
-	win := pc.win
 	pc.mu.Unlock()
 
 	runOnUI(func() {
@@ -156,9 +214,7 @@ func (pc *PrefsWindowController) SetUpdateResult(info *core.UpdateInfo, err erro
 				}
 			}
 		}
-		if win != nil && !win.IsDestroyed() {
-			win.Invalidate()
-		}
+		st.Touch()
 	})
 }
 
@@ -166,7 +222,6 @@ func (pc *PrefsWindowController) SetUpdateResult(info *core.UpdateInfo, err erro
 func (pc *PrefsWindowController) SetCheckingUpdates(checking bool) {
 	pc.mu.Lock()
 	st := pc.state
-	win := pc.win
 	pc.mu.Unlock()
 
 	runOnUI(func() {
@@ -174,9 +229,7 @@ func (pc *PrefsWindowController) SetCheckingUpdates(checking bool) {
 		if checking {
 			st.UpdateError = ""
 		}
-		if win != nil && !win.IsDestroyed() {
-			win.Invalidate()
-		}
+		st.Touch()
 	})
 }
 
@@ -192,10 +245,13 @@ func (pc *PrefsWindowController) OpenTab(tab string) {
 	win := pc.win
 	pc.mu.Unlock()
 
+	// Without a tab, the window opens on the pane it was left on.
 	if tab != "" {
-		st.ActiveTab = tab
+		st.SetTab(tab)
 	} else if st.ActiveTab == "" {
-		st.ActiveTab = prefsTabGeneral
+		st.SetTab(prefsTabGeneral)
+	} else {
+		st.RecordingField = ""
 	}
 
 	if st.Actions.CheckPermissions != nil {
@@ -203,16 +259,17 @@ func (pc *PrefsWindowController) OpenTab(tab string) {
 	}
 	if st.Actions.LoadConfig != nil {
 		st.Config = st.Actions.LoadConfig()
-		st.syncDerivedFields()
 	}
 	if st.Actions.IsLoginItemEnabled != nil {
 		if enabled, err := st.Actions.IsLoginItemEnabled(); err == nil {
 			st.Config.LaunchAtLogin = enabled
 		}
 	}
+	st.syncDerivedFields()
 	st.RefreshConflicts()
 	st.StatusMessage = ""
 	st.StatusIsError = false
+	st.Touch()
 
 	if win == nil || win.IsDestroyed() {
 		if !mygo.App.IsReady() {
@@ -228,8 +285,8 @@ func (pc *PrefsWindowController) OpenTab(tab string) {
 			Vibrancy:        mygo.VibrancySidebar,
 			BackgroundColor: "light-dark(#f5f5f7, #1d1d20)",
 			DisableMaximize: true,
-			Content: ui.View(func(c *ui.Context) {
-				PrefsView(c, st, func() {
+			Content: ui.View(func() {
+				PrefsView(st, func() {
 					pc.Hide()
 				})
 			}),
@@ -244,7 +301,6 @@ func (pc *PrefsWindowController) OpenTab(tab string) {
 	}
 	win.Show()
 	win.Focus()
-	win.Invalidate()
 }
 
 // Hide hides the Preferences window.
@@ -257,92 +313,158 @@ func (pc *PrefsWindowController) Hide() {
 	}
 }
 
-type prefsThemePalette struct {
-	Canvas        ui.Color
-	SidebarBg     ui.Color
-	SidebarBorder ui.Color
-	NavHover      ui.Color
-	NavSelected   ui.Color
-	Card          ui.Color
-	CardBorder    ui.Color
-	Divider       ui.Color
-	KeycapBg      ui.Color
-	KeycapBorder  ui.Color
-	TextPrimary   ui.Color
-	TextSecondary ui.Color
-	TextMuted     ui.Color
-	Success       ui.Color
-	SuccessBg     ui.Color
-	Warning       ui.Color
-	WarningBg     ui.Color
-	WarningBorder ui.Color
-	Danger        ui.Color
-	Accent        ui.Color
-	AccentSoft    ui.Color
-	UpdateCardBg  ui.Color
-	UpdateBorder  ui.Color
+// prefsColors is the Settings window's palette in one appearance.
+type prefsColors struct {
+	Canvas        style.Color
+	SidebarBg     style.Color
+	SidebarBorder style.Color
+	NavHover      style.Color
+	NavSelected   style.Color
+	Card          style.Color
+	CardBorder    style.Color
+	Divider       style.Color
+	KeycapBg      style.Color
+	KeycapBorder  style.Color
+	TextPrimary   style.Color
+	TextSecondary style.Color
+	TextMuted     style.Color
+	Success       style.Color
+	SuccessBg     style.Color
+	Warning       style.Color
+	WarningBg     style.Color
+	WarningBorder style.Color
+	Danger        style.Color
+	Accent        style.Color
+	AccentSoft    style.Color
+	UpdateCardBg  style.Color
+	UpdateBorder  style.Color
 }
 
-func makePrefsPalette(t *ui.Theme, hasVibrancy bool) prefsThemePalette {
-	accent := t.Accent
-	if accent == ui.Transparent {
-		accent = ui.RGB(0, 122, 255)
+// prefsThemePalette gives the palette's colors as functions of the window's
+// theme, for style attributes that follow a light/dark change.
+type prefsThemePalette struct {
+	Canvas        func() style.Color
+	SidebarBg     func() style.Color
+	SidebarBorder func() style.Color
+	NavHover      func() style.Color
+	NavSelected   func() style.Color
+	Card          func() style.Color
+	CardBorder    func() style.Color
+	Divider       func() style.Color
+	KeycapBg      func() style.Color
+	KeycapBorder  func() style.Color
+	TextPrimary   func() style.Color
+	TextSecondary func() style.Color
+	TextMuted     func() style.Color
+	Success       func() style.Color
+	SuccessBg     func() style.Color
+	Warning       func() style.Color
+	WarningBg     func() style.Color
+	WarningBorder func() style.Color
+	Danger        func() style.Color
+	Accent        func() style.Color
+	AccentSoft    func() style.Color
+	UpdateCardBg  func() style.Color
+	UpdateBorder  func() style.Color
+}
+
+// makePrefsPalette returns the palette for theme, the window's, and for its
+// vibrancy. Each color reads them when a style asks for it, so the style runs
+// again when the appearance changes.
+func makePrefsPalette(theme func() *ui.Theme, hasVibrancy func() bool) prefsThemePalette {
+	colors := ui.NewMemo(func() prefsColors {
+		t := theme()
+		return makePrefsColors(t.Dark, t.Accent, hasVibrancy())
+	})
+	of := func(pick func(prefsColors) style.Color) func() style.Color {
+		return func() style.Color { return pick(colors.Get()) }
 	}
-	if t.Dark {
-		sidebar := ui.Hex("#242428")
+	return prefsThemePalette{
+		Canvas:        of(func(p prefsColors) style.Color { return p.Canvas }),
+		SidebarBg:     of(func(p prefsColors) style.Color { return p.SidebarBg }),
+		SidebarBorder: of(func(p prefsColors) style.Color { return p.SidebarBorder }),
+		NavHover:      of(func(p prefsColors) style.Color { return p.NavHover }),
+		NavSelected:   of(func(p prefsColors) style.Color { return p.NavSelected }),
+		Card:          of(func(p prefsColors) style.Color { return p.Card }),
+		CardBorder:    of(func(p prefsColors) style.Color { return p.CardBorder }),
+		Divider:       of(func(p prefsColors) style.Color { return p.Divider }),
+		KeycapBg:      of(func(p prefsColors) style.Color { return p.KeycapBg }),
+		KeycapBorder:  of(func(p prefsColors) style.Color { return p.KeycapBorder }),
+		TextPrimary:   of(func(p prefsColors) style.Color { return p.TextPrimary }),
+		TextSecondary: of(func(p prefsColors) style.Color { return p.TextSecondary }),
+		TextMuted:     of(func(p prefsColors) style.Color { return p.TextMuted }),
+		Success:       of(func(p prefsColors) style.Color { return p.Success }),
+		SuccessBg:     of(func(p prefsColors) style.Color { return p.SuccessBg }),
+		Warning:       of(func(p prefsColors) style.Color { return p.Warning }),
+		WarningBg:     of(func(p prefsColors) style.Color { return p.WarningBg }),
+		WarningBorder: of(func(p prefsColors) style.Color { return p.WarningBorder }),
+		Danger:        of(func(p prefsColors) style.Color { return p.Danger }),
+		Accent:        of(func(p prefsColors) style.Color { return p.Accent }),
+		AccentSoft:    of(func(p prefsColors) style.Color { return p.AccentSoft }),
+		UpdateCardBg:  of(func(p prefsColors) style.Color { return p.UpdateCardBg }),
+		UpdateBorder:  of(func(p prefsColors) style.Color { return p.UpdateBorder }),
+	}
+}
+
+func makePrefsColors(dark bool, accent style.Color, hasVibrancy bool) prefsColors {
+	if accent == style.Transparent {
+		accent = style.RGB(0, 122, 255)
+	}
+	if dark {
+		sidebar := style.Hex("#242428")
 		if hasVibrancy {
-			sidebar = ui.Transparent
+			sidebar = style.Transparent
 		}
-		return prefsThemePalette{
-			Canvas:        ui.Hex("#1d1d20"),
+		return prefsColors{
+			Canvas:        style.Hex("#1d1d20"),
 			SidebarBg:     sidebar,
-			SidebarBorder: ui.RGBA(255, 255, 255, 0.08),
-			NavHover:      ui.RGBA(255, 255, 255, 0.06),
-			NavSelected:   ui.RGBA(255, 255, 255, 0.11),
-			Card:          ui.Hex("#28282c"),
-			CardBorder:    ui.RGBA(255, 255, 255, 0.09),
-			Divider:       ui.RGBA(255, 255, 255, 0.07),
-			KeycapBg:      ui.Hex("#34343a"),
-			KeycapBorder:  ui.RGBA(255, 255, 255, 0.16),
-			TextPrimary:   ui.Hex("#f5f5f7"),
-			TextSecondary: ui.Hex("#a1a1a6"),
-			TextMuted:     ui.Hex("#8e8e93"),
-			Success:       ui.Hex("#30d158"),
-			SuccessBg:     ui.RGBA(48, 209, 88, 0.14),
-			Warning:       ui.Hex("#ff9f0a"),
-			WarningBg:     ui.RGBA(255, 159, 10, 0.12),
-			WarningBorder: ui.RGBA(255, 159, 10, 0.34),
-			Danger:        ui.Hex("#ff453a"),
+			SidebarBorder: style.RGBA(255, 255, 255, 0.08),
+			NavHover:      style.RGBA(255, 255, 255, 0.06),
+			NavSelected:   style.RGBA(255, 255, 255, 0.11),
+			Card:          style.Hex("#28282c"),
+			CardBorder:    style.RGBA(255, 255, 255, 0.09),
+			Divider:       style.RGBA(255, 255, 255, 0.07),
+			KeycapBg:      style.Hex("#34343a"),
+			KeycapBorder:  style.RGBA(255, 255, 255, 0.16),
+			TextPrimary:   style.Hex("#f5f5f7"),
+			TextSecondary: style.Hex("#a1a1a6"),
+			TextMuted:     style.Hex("#8e8e93"),
+			Success:       style.Hex("#30d158"),
+			SuccessBg:     style.RGBA(48, 209, 88, 0.14),
+			Warning:       style.Hex("#ff9f0a"),
+			WarningBg:     style.RGBA(255, 159, 10, 0.12),
+			WarningBorder: style.RGBA(255, 159, 10, 0.34),
+			Danger:        style.Hex("#ff453a"),
 			Accent:        accent,
 			AccentSoft:    accent.Alpha(0.16),
 			UpdateCardBg:  accent.Alpha(0.10),
 			UpdateBorder:  accent.Alpha(0.32),
 		}
 	}
-	sidebar := ui.Hex("#ececef")
+	sidebar := style.Hex("#ececef")
 	if hasVibrancy {
-		sidebar = ui.Transparent
+		sidebar = style.Transparent
 	}
-	return prefsThemePalette{
-		Canvas:        ui.Hex("#f5f5f7"),
+	return prefsColors{
+		Canvas:        style.Hex("#f5f5f7"),
 		SidebarBg:     sidebar,
-		SidebarBorder: ui.RGBA(0, 0, 0, 0.08),
-		NavHover:      ui.RGBA(0, 0, 0, 0.05),
-		NavSelected:   ui.RGBA(0, 0, 0, 0.08),
-		Card:          ui.Hex("#ffffff"),
-		CardBorder:    ui.RGBA(0, 0, 0, 0.08),
-		Divider:       ui.RGBA(0, 0, 0, 0.06),
-		KeycapBg:      ui.Hex("#f2f2f5"),
-		KeycapBorder:  ui.RGBA(0, 0, 0, 0.14),
-		TextPrimary:   ui.Hex("#1d1d1f"),
-		TextSecondary: ui.Hex("#6e6e73"),
-		TextMuted:     ui.Hex("#86868b"),
-		Success:       ui.Hex("#248a3d"),
-		SuccessBg:     ui.RGBA(36, 138, 61, 0.11),
-		Warning:       ui.Hex("#b25000"),
-		WarningBg:     ui.RGBA(245, 158, 11, 0.10),
-		WarningBorder: ui.RGBA(217, 119, 6, 0.30),
-		Danger:        ui.Hex("#d70015"),
+		SidebarBorder: style.RGBA(0, 0, 0, 0.08),
+		NavHover:      style.RGBA(0, 0, 0, 0.05),
+		NavSelected:   style.RGBA(0, 0, 0, 0.08),
+		Card:          style.Hex("#ffffff"),
+		CardBorder:    style.RGBA(0, 0, 0, 0.08),
+		Divider:       style.RGBA(0, 0, 0, 0.06),
+		KeycapBg:      style.Hex("#f2f2f5"),
+		KeycapBorder:  style.RGBA(0, 0, 0, 0.14),
+		TextPrimary:   style.Hex("#1d1d1f"),
+		TextSecondary: style.Hex("#6e6e73"),
+		TextMuted:     style.Hex("#86868b"),
+		Success:       style.Hex("#248a3d"),
+		SuccessBg:     style.RGBA(36, 138, 61, 0.11),
+		Warning:       style.Hex("#b25000"),
+		WarningBg:     style.RGBA(245, 158, 11, 0.10),
+		WarningBorder: style.RGBA(217, 119, 6, 0.30),
+		Danger:        style.Hex("#d70015"),
 		Accent:        accent,
 		AccentSoft:    accent.Alpha(0.12),
 		UpdateCardBg:  accent.Alpha(0.07),
@@ -386,7 +508,10 @@ func loadPrefsIcons() *prefsIconSet {
 }
 
 // PrefsView renders the native macOS Preferences window content with system-adaptive light/dark styling.
-func PrefsView(c *ui.Context, st *PrefsState, onClose func()) {
+// The view is made once: the pane, the badges, the notices and the colors follow
+// the state's signals.
+func PrefsView(st *PrefsState, onClose func()) {
+	c := ui.Current()
 	if st == nil {
 		return
 	}
@@ -394,137 +519,136 @@ func PrefsView(c *ui.Context, st *PrefsState, onClose func()) {
 		st.ActiveTab = prefsTabGeneral
 	}
 
-	c.OnWindowShortcut(0, ui.KeyEscape, func() {
+	ui.Shortcut(0, ui.KeyEscape, func() {
 		if st.RecordingField != "" {
 			st.RecordingField = ""
-			c.Invalidate()
+			st.Touch()
 			return
 		}
 		if onClose != nil {
 			onClose()
 		}
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyW, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
 		if onClose != nil {
 			onClose()
 		}
 	})
 
-	pal := makePrefsPalette(c.Theme(), c.Vibrancy())
 	bar := c.TitleBar()
+	pal := makePrefsPalette(c.Theme, func() bool { return c.Vibrancy().Get() })
 	icons := loadPrefsIcons()
 
-	root := ui.Row(c).
-		Fill().
-		HandleInput(func(ev ui.InputEvent) bool {
-			if st.RecordingField == "" || ev.Kind != ui.InputKeyDown {
-				return false
-			}
-			if ev.Key == ui.KeyEscape {
-				st.RecordingField = ""
-				c.Invalidate()
-				return true
-			}
-			if acc, ok := formatAccelerator(ev.Mods, ev.Key); ok {
-				setRecordedHotkey(&st.Config.Hotkeys, st.RecordingField, acc)
-				st.RecordingField = ""
-				st.RefreshConflicts()
-				st.persist(c, "快捷键已更新")
-				return true
-			}
-			return false
-		})
+	root := ui.Row().Style(style.Width(style.Fill), style.Height(style.Fill))
 
 	root.Children(func() {
 		// Left macOS Sidebar
-		ui.Column(c).
-			Width(196).
-			FillHeight().
-			Shrink(0).
-			Background(pal.SidebarBg).
-			Padding(0, 10, 14, 10).
+		ui.Column().
+			Style(style.Width(196), style.Height(style.Fill), style.NoShrink(true), style.Background(pal.SidebarBg), style.Padding(0, 10, 14, 10)).
 			Children(func() {
 				// Traffic-light clearance & window drag zone
-				topSpacer := maxFloat32(bar.Bottom+6, 44)
-				ui.Box(c).FillWidth().Height(topSpacer).DragWindow()
+				ui.Box().
+					Style(style.Width(style.Fill), style.Height(func() float32 {
+						return maxFloat32(bar.Get().Bottom+6, 44)
+					})).
+					DragWindow()
 
 				navItems := []struct {
 					id    string
 					label string
 					icon  *ui.SVG
-					badge bool
+					badge func() bool
 				}{
-					{prefsTabGeneral, "通用", icons.general, false},
-					{prefsTabHotkeys, "快捷键", icons.hotkeys, len(st.Conflicts) > 0},
-					{prefsTabExport, "导出", icons.export, false},
-					{prefsTabPermissions, "权限", icons.permissions, !st.Permissions.ScreenRecording},
-					{prefsTabUpdates, "更新与关于", icons.updates, st.UpdateInfo != nil && st.UpdateInfo.HasUpdate},
+					{prefsTabGeneral, "通用", icons.general, nil},
+					{prefsTabHotkeys, "快捷键", icons.hotkeys, func() bool {
+						st.ver.Get()
+						return len(st.Conflicts) > 0
+					}},
+					{prefsTabExport, "导出", icons.export, nil},
+					{prefsTabPermissions, "权限", icons.permissions, func() bool {
+						st.ver.Get()
+						return !st.Permissions.ScreenRecording
+					}},
+					{prefsTabUpdates, "更新与关于", icons.updates, func() bool {
+						st.ver.Get()
+						return st.UpdateInfo != nil && st.UpdateInfo.HasUpdate
+					}},
 				}
 
-				ui.Column(c).FillWidth().Gap(2).Children(func() {
+				ui.Column().Style(style.Width(style.Fill), style.Gap(2)).Children(func() {
 					for _, item := range navItems {
-						prefsSidebarItem(c, pal, item.id, item.label, item.icon, st.ActiveTab == item.id, item.badge, func() {
-							st.ActiveTab = item.id
-							st.RecordingField = ""
-							c.Invalidate()
-						})
+						it := item
+						prefsSidebarItem(pal, it.id, it.label, it.icon, st, it.badge)
 					}
 				})
 
-				ui.Box(c).Grow(1)
+				ui.Box().Style(style.Grow(1))
 
 				ver := st.AppVersion
 				if ver == "" {
 					ver = "1.1.0"
 				}
-				ui.Row(c).Padding(0, 10).AlignItems(ui.Center).Children(func() {
-					ui.Textf(c, "PinGo v%s", ver).FontSize(11).TextColor(pal.TextMuted)
+				ui.Row().Style(style.Padding(0, 10), style.Align(style.Center)).Children(func() {
+					ui.Textf("PinGo v%s", ver).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
 				})
 			})
 
 		// 1px vertical sidebar divider
-		ui.Box(c).Width(1).FillHeight().Shrink(0).Background(pal.SidebarBorder)
+		ui.Box().Style(style.Width(1), style.Height(style.Fill), style.NoShrink(true), style.Background(pal.SidebarBorder))
 
 		// Right Detail Canvas
-		ui.Column(c).
-			Grow(1).
-			FillHeight().
-			Background(pal.Canvas).
+		ui.Column().
+			Style(style.Grow(1), style.Height(style.Fill), style.Background(pal.Canvas)).
 			Children(func() {
 				// Draggable content header
-				headerH := maxFloat32(bar.Height, 48)
-				ui.Row(c).
-					FillWidth().
-					Height(headerH).
-					Padding(0, 28).
-					AlignItems(ui.Center).
-					Justify(ui.SpaceBetween).
+				ui.Row().
+					Style(style.Width(style.Fill), style.Height(func() float32 {
+						return maxFloat32(bar.Get().Height, 48)
+					}), style.Padding(0, 28), style.Align(style.Center), style.Justify(style.SpaceBetween)).
 					DragWindow().
 					Children(func() {
-						ui.Text(c, tabTitle(st.ActiveTab)).FontSize(15.5).FontWeight(600).TextColor(pal.TextPrimary)
-						if st.StatusMessage != "" {
-							col := pal.TextMuted
-							if st.StatusIsError {
-								col = pal.Danger
-							}
-							ui.Text(c, st.StatusMessage).FontSize(11.5).TextColor(col)
-						}
+						ui.Text(func() string {
+							st.ver.Get()
+							return tabTitle(st.ActiveTab)
+						}).Style(style.FontSize(15.5), style.FontWeight(600), style.TextColor(pal.TextPrimary))
+						// Notice of the last change, while there is one.
+						ui.Show(func() bool {
+							st.ver.Get()
+							return st.StatusMessage != ""
+						}, func() {
+							ui.Text(func() string {
+								st.ver.Get()
+								return st.StatusMessage
+							}).Style(style.FontSize(11.5), style.TextColor(func() style.Color {
+								st.ver.Get()
+								if st.StatusIsError {
+									return pal.Danger()
+								}
+								return pal.TextMuted()
+							}))
+						})
 					})
 
-				ui.Scroll(c).Grow(1).FillWidth().Padding(4, 28, 28, 28).Children(func() {
-					ui.Column(c.Key("tab_"+st.ActiveTab)).FillWidth().Gap(18).Children(func() {
-						switch st.ActiveTab {
-						case prefsTabHotkeys:
-							prefsHotkeysPane(c, st, pal)
-						case prefsTabExport:
-							prefsExportPane(c, st, pal)
-						case prefsTabPermissions:
-							prefsPermissionsPane(c, st, pal)
-						case prefsTabUpdates:
-							prefsUpdatesPane(c, st, pal, icons)
-						default:
-							prefsGeneralPane(c, st, pal)
-						}
+				ui.ScrollView().Style(style.Grow(1), style.Width(style.Fill), style.Padding(4, 28, 28, 28)).Children(func() {
+					// The pane is made again when the tab changes.
+					ui.DynamicOn(func() string {
+						st.ver.Get()
+						return st.ActiveTab
+					}, func(tab string) {
+						ui.Column().Key("tab_"+tab).Style(style.Width(style.Fill), style.Gap(18)).Children(func() {
+							switch tab {
+							case prefsTabHotkeys:
+								prefsHotkeysPane(st, pal)
+							case prefsTabExport:
+								prefsExportPane(st, pal)
+							case prefsTabPermissions:
+								prefsPermissionsPane(st, pal)
+							case prefsTabUpdates:
+								prefsUpdatesPane(st, pal, icons)
+							default:
+								prefsGeneralPane(st, pal)
+							}
+						})
 					})
 				})
 			})
@@ -546,114 +670,134 @@ func tabTitle(tab string) string {
 	}
 }
 
-func prefsSidebarItem(c *ui.Context, pal prefsThemePalette, id, label string, icon *ui.SVG, active, showDot bool, onClick func()) {
-	item := ui.ButtonBase(c.Key("nav_"+id)).
-		FillWidth().
-		Height(32).
-		Padding(0, 10).
-		Radius(7).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
-		OnClick(onClick)
-
-	if active {
-		item.Background(pal.NavSelected)
-	} else if item.Hovered() {
-		item.Background(pal.NavHover)
+// prefsSidebarItem is a row of the sidebar. active and badge are followed:
+// the row is drawn chosen while active reports, with a dot while badge does.
+func prefsSidebarItem(pal prefsThemePalette, id, label string, icon *ui.SVG, st *PrefsState, badge func() bool) {
+	active := func() bool {
+		st.ver.Get()
+		return st.ActiveTab == id
 	}
-
-	item.Children(func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(9).Children(func() {
-			if icon != nil {
-				iconCol := pal.TextSecondary
-				if active {
-					iconCol = pal.Accent
+	ui.ButtonBase().Key("nav_"+id).
+		Style(
+			style.Width(style.Fill), style.Height(32), style.Padding(0, 10), style.Radius(7), style.Align(style.Center), style.Justify(style.SpaceBetween),
+			style.Background(func() style.Color {
+				if active() {
+					return pal.NavSelected()
 				}
-				ui.Icon(c, icon).Width(15).Height(15).TextColor(iconCol)
+				return style.Transparent
+			}),
+			// A state's attributes are constants, so the hover look follows the
+			// theme and the active row as a bundle chosen anew.
+			style.Dynamic(func() style.Attr {
+				if active() {
+					return style.Hover(style.Background(pal.NavSelected()))
+				}
+				return style.Hover(style.Background(pal.NavHover()))
+			}),
+		).
+		OnClick(func() {
+			st.SetTab(id)
+		}).
+		Children(func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(9)).Children(func() {
+				if icon != nil {
+					ui.Icon(icon).Style(style.Width(15), style.Height(15), style.TextColor(func() style.Color {
+						if active() {
+							return pal.Accent()
+						}
+						return pal.TextSecondary()
+					}))
+				}
+				ui.Text(label).Style(style.FontSize(13), style.FontWeight(func() style.Weight {
+					if active() {
+						return 600
+					}
+					return 400
+				}), style.TextColor(pal.TextPrimary), style.SingleLine(true))
+			})
+			if badge != nil {
+				ui.Show(badge, func() {
+					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(pal.Accent))
+				})
 			}
-			weight := 400
-			if active {
-				weight = 600
-			}
-			ui.Text(c, label).FontSize(13).FontWeight(weight).TextColor(pal.TextPrimary).SingleLine()
 		})
-		if showDot {
-			ui.Box(c).Width(6).Height(6).Radius(3).Background(pal.Accent)
-		}
-	})
 }
 
-func prefsGeneralPane(c *ui.Context, st *PrefsState, pal prefsThemePalette) {
-	prefsGroup(c, pal, "外观", func() {
-		prefsRow(c, pal, "界面外观", "默认跟随 macOS 系统浅色与深色模式", func() {
-			seg := ui.Segmented(c.Key("appearance_seg"), &st.AppearanceIndex, "跟随系统", "浅色", "深色")
-			if seg.Changed() {
-				mode := indexToAppearance(st.AppearanceIndex)
+func prefsGeneralPane(st *PrefsState, pal prefsThemePalette) {
+	prefsGroup(pal, "外观", func() {
+		prefsRow(pal, "界面外观", "默认跟随 macOS 系统浅色与深色模式", func() {
+			ui.Segmented(st.AppearanceIndex, "跟随系统", "浅色", "深色").Key("appearance_seg").OnChange(func() {
+				mode := indexToAppearance(st.AppearanceIndex.Get())
 				st.Config.Appearance = mode
 				if st.Actions.OnAppearanceChange != nil {
 					st.Actions.OnAppearanceChange(mode)
 				}
-				st.persist(c, "外观已切换")
-			}
+				st.persist("外观已切换")
+			})
 		})
 	})
 
-	prefsGroup(c, pal, "行为", func() {
-		prefsRow(c, pal, "开机时自动启动", "登录 macOS 后在菜单栏静默待机", func() {
-			if ui.Switch(c.Key("launch_login"), &st.Config.LaunchAtLogin).Changed() {
+	prefsGroup(pal, "行为", func() {
+		prefsRow(pal, "开机时自动启动", "登录 macOS 后在菜单栏静默待机", func() {
+			ui.Switch(st.LaunchAtLogin, "").Key("launch_login").OnChange(func() {
+				st.Config.LaunchAtLogin = st.LaunchAtLogin.Get()
 				if st.Actions.SetLoginItemEnabled != nil {
 					if err := st.Actions.SetLoginItemEnabled(st.Config.LaunchAtLogin); err != nil {
 						st.StatusMessage = "登录项设置失败：" + err.Error()
 						st.StatusIsError = true
-						c.Invalidate()
+						st.Touch()
 						return
 					}
 				}
-				st.persist(c, "已保存")
-			}
+				st.persist("已保存")
+			})
 		})
-		prefsDivider(c, pal)
-		prefsRow(c, pal, "保存后自动复制", "完成截图导出或标注时同步写入剪贴板", func() {
-			if ui.Switch(c.Key("auto_copy"), &st.Config.AutoCopyOnDone).Changed() {
-				st.persist(c, "已保存")
-			}
+		prefsDivider(pal)
+		prefsRow(pal, "保存后自动复制", "完成截图导出或标注时同步写入剪贴板", func() {
+			ui.Switch(st.AutoCopyOnDone, "").Key("auto_copy").OnChange(func() {
+				st.Config.AutoCopyOnDone = st.AutoCopyOnDone.Get()
+				st.persist("已保存")
+			})
 		})
 	})
 
-	prefsGroup(c, pal, "历史记录", func() {
-		prefsRow(c, pal, "保留近期截图历史", "关闭历史面板后自动释放缩略图内存", func() {
-			if ui.Switch(c.Key("hist_enabled"), &st.Config.History.Enabled).Changed() {
-				st.persist(c, "已保存")
-			}
+	prefsGroup(pal, "历史记录", func() {
+		prefsRow(pal, "保留近期截图历史", "关闭历史面板后自动释放缩略图内存", func() {
+			ui.Switch(st.HistoryEnabled, "").Key("hist_enabled").OnChange(func() {
+				st.Config.History.Enabled = st.HistoryEnabled.Get()
+				st.persist("已保存")
+			})
 		})
-		if st.Config.History.Enabled {
-			prefsDivider(c, pal)
-			prefsRow(c, pal, "最大保留条数", "超出上限时按最近使用顺序自动清理", func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-					if ui.Button(c.Key("hist_dec"), "−").OnClick(func() {
+		// The limit is set only while history is kept.
+		ui.Show(func() bool { return st.HistoryEnabled.Get() }, func() {
+			prefsDivider(pal)
+			prefsRow(pal, "最大保留条数", "超出上限时按最近使用顺序自动清理", func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+					ui.Button("−").Key("hist_dec").OnClick(func() {
 						if st.Config.History.MaxEntries > 5 {
 							st.Config.History.MaxEntries -= 5
-							st.persist(c, "已保存")
+							st.persist("已保存")
 						}
-					}).Clicked() {
-					}
-					ui.Box(c).MinWidth(48).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
-						ui.Textf(c, "%d 条", st.Config.History.MaxEntries).FontSize(12.5).FontWeight(500).TextColor(pal.TextPrimary).SingleLine()
 					})
-					if ui.Button(c.Key("hist_inc"), "+").OnClick(func() {
+					ui.Box().Style(style.MinWidth(48), style.Align(style.Center), style.Justify(style.Center)).Children(func() {
+						ui.Text(func() string {
+							st.ver.Get()
+							return fmt.Sprintf("%d 条", st.Config.History.MaxEntries)
+						}).Style(style.FontSize(12.5), style.FontWeight(500), style.TextColor(pal.TextPrimary), style.SingleLine(true))
+					})
+					ui.Button("+").Key("hist_inc").OnClick(func() {
 						if st.Config.History.MaxEntries < 200 {
 							st.Config.History.MaxEntries += 5
-							st.persist(c, "已保存")
+							st.persist("已保存")
 						}
-					}).Clicked() {
-					}
+					})
 				})
 			})
-		}
+		})
 	})
 
-	ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-		ui.Button(c.Key("reset_all"), "恢复默认设置").OnClick(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Justify(style.End)).Children(func() {
+		ui.Button("恢复默认设置").Key("reset_all").OnClick(func() {
 			st.Config = core.DefaultConfig()
 			st.syncDerivedFields()
 			st.RefreshConflicts()
@@ -663,295 +807,338 @@ func prefsGeneralPane(c *ui.Context, st *PrefsState, pal prefsThemePalette) {
 			if st.Actions.SetLoginItemEnabled != nil {
 				_ = st.Actions.SetLoginItemEnabled(st.Config.LaunchAtLogin)
 			}
-			st.persist(c, "已恢复默认设置")
+			st.persist("已恢复默认设置")
 		})
 	})
 }
 
-func prefsHotkeysPane(c *ui.Context, st *PrefsState, pal prefsThemePalette) {
-	if len(st.Conflicts) > 0 {
-		ui.Column(c).
-			FillWidth().
-			Padding(10, 14).
-			Gap(4).
-			Radius(10).
-			Background(pal.WarningBg).
-			Border(1, pal.WarningBorder).
+func prefsHotkeysPane(st *PrefsState, pal prefsThemePalette) {
+	// Conflicts found in the configured shortcuts, while there are any.
+	ui.Show(func() bool {
+		st.ver.Get()
+		return len(st.Conflicts) > 0
+	}, func() {
+		ui.Column().
+			Style(style.Width(style.Fill), style.Padding(10, 14), style.Gap(4), style.Radius(10), style.Background(pal.WarningBg), style.BorderWidth(1), style.BorderColor(pal.WarningBorder)).
 			Children(func() {
-				ui.Text(c, "检测到快捷键冲突").FontSize(12.5).FontWeight(600).TextColor(pal.Warning)
-				for _, msg := range st.Conflicts {
-					ui.Text(c, "• "+msg).FontSize(11.5).TextColor(pal.TextPrimary)
-				}
+				ui.Text("检测到快捷键冲突").Style(style.FontSize(12.5), style.FontWeight(600), style.TextColor(pal.Warning))
+				ui.For(func() []string {
+					st.ver.Get()
+					return st.Conflicts
+				}, func(msg string) string { return msg }, func(msg string) {
+					ui.Text("• "+msg).Style(style.FontSize(11.5), style.TextColor(pal.TextPrimary))
+				})
 			})
-	}
+	})
 
-	prefsGroup(c, pal, "全局快捷键", func() {
+	prefsGroup(pal, "全局快捷键", func() {
 		items := []struct {
 			label string
 			desc  string
 			field string
-			val   string
 		}{
-			{"智能截图", "冻屏并自动吸附窗口或 UI 控件边界", "capture", st.Config.Hotkeys.Capture},
-			{"悬浮贴图", "将当前选区或剪贴板内容置顶贴图", "pin", st.Config.Hotkeys.PinClipboard},
-			{"极速文字识别", "框选后直接调用离线 OCR 并复制结果", "ocr", st.Config.Hotkeys.QuickOCR},
-			{"滚动长截图", "捕获长网页或长文档并自动拼接", "scroll", st.Config.Hotkeys.ScrollCapture},
-			{"显示 / 隐藏全部贴图", "一键切换桌面上所有悬浮贴图可见性", "toggle_pins", st.Config.Hotkeys.TogglePins},
-			{"解除鼠标穿透", "恢复所有处于鼠标穿透状态的贴图交互", "clear_ct", st.Config.Hotkeys.ClearClickThrough},
+			{"智能截图", "冻屏并自动吸附窗口或 UI 控件边界", "capture"},
+			{"悬浮贴图", "将当前选区或剪贴板内容置顶贴图", "pin"},
+			{"极速文字识别", "框选后直接调用离线 OCR 并复制结果", "ocr"},
+			{"滚动长截图", "捕获长网页或长文档并自动拼接", "scroll"},
+			{"显示 / 隐藏全部贴图", "一键切换桌面上所有悬浮贴图可见性", "toggle_pins"},
+			{"解除鼠标穿透", "恢复所有处于鼠标穿透状态的贴图交互", "clear_ct"},
 		}
 		for i, item := range items {
 			if i > 0 {
-				prefsDivider(c, pal)
+				prefsDivider(pal)
 			}
-			hotkeyRowModern(c, st, pal, item.label, item.desc, item.field, item.val)
+			it := item
+			hotkeyRowModern(st, pal, it.label, it.desc, it.field, func() string {
+				st.ver.Get()
+				return hotkeyValue(st.Config.Hotkeys, it.field)
+			})
 		}
 	})
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-		ui.Text(c, "点击右侧键帽即可录入新快捷键，按 Esc 取消").FontSize(11.5).TextColor(pal.TextMuted)
-		ui.Button(c.Key("reset_hotkeys"), "恢复默认快捷键").OnClick(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+		ui.Text("点击右侧键帽即可录入新快捷键，按 Esc 取消").Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
+		ui.Button("恢复默认快捷键").Key("reset_hotkeys").OnClick(func() {
 			st.Config.Hotkeys = core.DefaultConfig().Hotkeys
 			st.RecordingField = ""
 			st.RefreshConflicts()
-			st.persist(c, "快捷键已恢复默认")
+			st.persist("快捷键已恢复默认")
 		})
 	})
 }
 
-func prefsExportPane(c *ui.Context, st *PrefsState, pal prefsThemePalette) {
-	prefsGroup(c, pal, "文件位置与命名", func() {
-		prefsRow(c, pal, "保存目录", "默认截图保存文件夹", func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(8).Width(310).Children(func() {
-				dirInput := ui.TextInput(c.Key("save_dir"), &st.Config.Export.SaveDir).Grow(1)
-				if dirInput.Changed() || dirInput.Submitted() {
-					st.persist(c, "已保存")
-				}
-				if ui.Button(c.Key("browse_dir"), "浏览…").OnClick(func() {
+func prefsExportPane(st *PrefsState, pal prefsThemePalette) {
+	prefsGroup(pal, "文件位置与命名", func() {
+		prefsRow(pal, "保存目录", "默认截图保存文件夹", func() {
+			ui.Row().Style(style.Align(style.Center), style.Gap(8), style.Width(310)).Children(func() {
+				ui.TextInput(st.SaveDir).
+					OnSubmit(func() {
+						st.Config.Export.SaveDir = st.SaveDir.Get()
+						st.persist("已保存")
+					}).OnChange(func() {
+					st.Config.Export.SaveDir = st.SaveDir.Get()
+					st.persist("已保存")
+				}).
+					Key("save_dir").
+					Style(style.Grow(1))
+				ui.Button("浏览…").Key("browse_dir").OnClick(func() {
 					if st.Actions.ChooseSaveDir != nil {
 						if dir, err := st.Actions.ChooseSaveDir(st.Config.Export.SaveDir); err == nil && dir != "" {
+							st.SaveDir.Set(dir)
 							st.Config.Export.SaveDir = dir
-							st.persist(c, "保存目录已更新")
+							st.persist("保存目录已更新")
 						}
 					}
-				}).Clicked() {
-				}
+				})
 			})
 		})
-		prefsDivider(c, pal)
-		prefsRow(c, pal, "命名模板", "支持 {date} {time} {app} {timestamp}", func() {
-			tmplInput := ui.TextInput(c.Key("name_tmpl"), &st.Config.Export.NameTemplate).Width(220)
-			if tmplInput.Changed() || tmplInput.Submitted() {
-				st.persist(c, "已保存")
-			}
+		prefsDivider(pal)
+		prefsRow(pal, "命名模板", "支持 {date} {time} {app} {timestamp}", func() {
+			ui.TextInput(st.NameTemplate).
+				OnSubmit(func() {
+					st.Config.Export.NameTemplate = st.NameTemplate.Get()
+					st.persist("已保存")
+				}).OnChange(func() {
+				st.Config.Export.NameTemplate = st.NameTemplate.Get()
+				st.persist("已保存")
+			}).
+				Key("name_tmpl").
+				Style(style.Width(220))
 		})
-		prefsDivider(c, pal)
-		previewName := previewExportFilename(st.Config.Export.NameTemplate, indexToFormat(st.FormatIndex))
-		ui.Row(c).FillWidth().Padding(9, 14).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-			ui.Text(c, "文件名预览").FontSize(12).TextColor(pal.TextMuted)
-			ui.Text(c, previewName).FontSize(12).TextColor(pal.TextSecondary)
+		prefsDivider(pal)
+		ui.Row().Style(style.Width(style.Fill), style.Padding(9, 14), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+			ui.Text("文件名预览").Style(style.FontSize(12), style.TextColor(pal.TextMuted))
+			ui.Text(func() string {
+				st.ver.Get()
+				return previewExportFilename(st.Config.Export.NameTemplate, indexToFormat(st.FormatIndex.Get()))
+			}).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
 		})
 	})
 
-	prefsGroup(c, pal, "图像格式", func() {
-		prefsRow(c, pal, "默认导出格式", "支持无损 PNG、高压缩 JPEG 与纯 Go WebP", func() {
-			if ui.Segmented(c.Key("format_seg"), &st.FormatIndex, "PNG", "JPEG", "WebP").Changed() {
-				st.Config.Export.Format = indexToFormat(st.FormatIndex)
+	prefsGroup(pal, "图像格式", func() {
+		prefsRow(pal, "默认导出格式", "支持无损 PNG、高压缩 JPEG 与纯 Go WebP", func() {
+			ui.Segmented(st.FormatIndex, "PNG", "JPEG", "WebP").Key("format_seg").OnChange(func() {
+				st.Config.Export.Format = indexToFormat(st.FormatIndex.Get())
 				st.FormatChoice = formatToLabel(st.Config.Export.Format)
-				st.persist(c, "导出格式已更新")
-			}
+				st.persist("导出格式已更新")
+			})
 		})
-		if st.FormatIndex == 1 {
-			prefsDivider(c, pal)
-			q := float64(st.Config.Export.JPEGQuality)
-			if q < 10 {
-				q = 90
-			}
-			prefsRow(c, pal, "JPEG 压缩质量", "数值越高画质越清晰，体积相应增大", func() {
-				ui.Row(c).AlignItems(ui.Center).Gap(10).Width(220).Children(func() {
-					if ui.Slider(c.Key("jpeg_q"), &q, 10, 100).Grow(1).Changed() {
-						st.Config.Export.JPEGQuality = int(math.Round(q))
-						st.persist(c, "已保存")
-					}
-					ui.Textf(c, "%d%%", st.Config.Export.JPEGQuality).FontSize(12).FontWeight(500).TextColor(pal.TextSecondary).Width(36)
+		// JPEG alone has a quality.
+		ui.Show(func() bool { return st.FormatIndex.Get() == 1 }, func() {
+			prefsDivider(pal)
+			prefsRow(pal, "JPEG 压缩质量", "数值越高画质越清晰，体积相应增大", func() {
+				ui.Row().Style(style.Align(style.Center), style.Gap(10), style.Width(220)).Children(func() {
+					ui.Slider(st.JPEGQuality, 10, 100).
+						Key("jpeg_q").
+						OnChange(func() {
+							st.Config.Export.JPEGQuality = int(math.Round(st.JPEGQuality.Get()))
+							st.persist("已保存")
+						}).
+						Style(style.Grow(1))
+					ui.Text(func() string {
+						st.ver.Get()
+						return fmt.Sprintf("%d%%", st.Config.Export.JPEGQuality)
+					}).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(pal.TextSecondary), style.Width(36))
 				})
 			})
-		}
-		prefsDivider(c, pal)
-		prefsRow(c, pal, "Retina 2× 原生分辨率", "关闭后按 1× 逻辑像素尺寸导出以减小体积", func() {
-			if ui.Switch(c.Key("retina_scale"), &st.Config.Export.RetinaScale).Changed() {
-				st.persist(c, "已保存")
-			}
+		})
+		prefsDivider(pal)
+		prefsRow(pal, "Retina 2× 原生分辨率", "关闭后按 1× 逻辑像素尺寸导出以减小体积", func() {
+			ui.Switch(st.RetinaScale, "").Key("retina_scale").OnChange(func() {
+				st.Config.Export.RetinaScale = st.RetinaScale.Get()
+				st.persist("已保存")
+			})
 		})
 	})
 }
 
-func prefsPermissionsPane(c *ui.Context, st *PrefsState, pal prefsThemePalette) {
-	prefsGroup(c, pal, "macOS 系统授权", func() {
-		permissionRowModern(c, pal, "屏幕录制", "用于 ScreenCaptureKit 零拷贝冻屏捕获", st.Permissions.ScreenRecording, func() {
+func prefsPermissionsPane(st *PrefsState, pal prefsThemePalette) {
+	screenRecording := func() bool {
+		st.ver.Get()
+		return st.Permissions.ScreenRecording
+	}
+	accessibility := func() bool {
+		st.ver.Get()
+		return st.Permissions.Accessibility
+	}
+	prefsGroup(pal, "macOS 系统授权", func() {
+		permissionRowModern(pal, "屏幕录制", "用于 ScreenCaptureKit 零拷贝冻屏捕获", screenRecording, func() {
 			if st.Actions.RequestScreenRecording != nil {
 				st.Permissions.ScreenRecording = st.Actions.RequestScreenRecording()
 			}
 			if st.Actions.OpenPermissionSettings != nil {
 				_ = st.Actions.OpenPermissionSettings("screen")
 			}
-			c.Invalidate()
+			st.Touch()
 		})
-		prefsDivider(c, pal)
-		permissionRowModern(c, pal, "辅助功能", "用于识别窗口内按钮、输入框等控件边界（未授权自动降级）", st.Permissions.Accessibility, func() {
+		prefsDivider(pal)
+		permissionRowModern(pal, "辅助功能", "用于识别窗口内按钮、输入框等控件边界（未授权自动降级）", accessibility, func() {
 			if st.Actions.OpenPermissionSettings != nil {
 				_ = st.Actions.OpenPermissionSettings("accessibility")
 			}
 		})
 	})
 
-	ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-		ui.Text(c, "授权完成后若仍显示未授权，可点击右侧重新检测").FontSize(11.5).TextColor(pal.TextMuted)
-		ui.Button(c.Key("recheck_perms"), "重新检测权限").OnClick(func() {
+	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
+		ui.Text("授权完成后若仍显示未授权，可点击右侧重新检测").Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
+		ui.Button("重新检测权限").Key("recheck_perms").OnClick(func() {
 			if st.Actions.CheckPermissions != nil {
 				st.Permissions = st.Actions.CheckPermissions()
 				st.StatusMessage = "权限状态已刷新"
 				st.StatusIsError = false
-				c.Invalidate()
+				st.Touch()
 			}
 		})
 	})
 }
 
-func prefsUpdatesPane(c *ui.Context, st *PrefsState, pal prefsThemePalette, icons *prefsIconSet) {
+func prefsUpdatesPane(st *PrefsState, pal prefsThemePalette, icons *prefsIconSet) {
+	c := ui.Current()
 	ver := st.AppVersion
 	if ver == "" {
 		ver = "1.1.0"
 	}
 
 	// Identity header card
-	ui.Row(c).
-		FillWidth().
-		Padding(16).
-		Radius(10).
-		Background(pal.Card).
-		Border(1, pal.CardBorder).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
+	ui.Row().
+		Style(style.Width(style.Fill), style.Padding(16), style.Radius(10), style.Background(pal.Card), style.BorderWidth(1), style.BorderColor(pal.CardBorder), style.Align(style.Center), style.Justify(style.SpaceBetween)).
 		Children(func() {
-			ui.Row(c).AlignItems(ui.Center).Gap(14).Children(func() {
-				ui.Box(c).
-					Width(44).
-					Height(44).
-					Radius(10).
-					Background(pal.AccentSoft).
-					AlignItems(ui.Center).
-					Justify(ui.Center).
+			ui.Row().Style(style.Align(style.Center), style.Gap(14)).Children(func() {
+				ui.Box().
+					Style(style.Width(44), style.Height(44), style.Radius(10), style.Background(pal.AccentSoft), style.Align(style.Center), style.Justify(style.Center)).
 					Children(func() {
 						if icons.logo != nil {
-							ui.Icon(c, icons.logo).Width(22).Height(22).TextColor(pal.Accent)
+							ui.Icon(icons.logo).Style(style.Width(22), style.Height(22), style.TextColor(pal.Accent))
 						}
 					})
-				ui.Column(c).Gap(2).Children(func() {
-					ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-						ui.Text(c, "PinGo").FontSize(15.5).FontWeight(600).TextColor(pal.TextPrimary)
-						ui.Box(c).Padding(2, 7).Radius(999).Background(pal.KeycapBg).Children(func() {
-							ui.Textf(c, "v%s", ver).FontSize(11).FontWeight(500).TextColor(pal.TextSecondary)
+				ui.Column().Style(style.Gap(2)).Children(func() {
+					ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+						ui.Text("PinGo").Style(style.FontSize(15.5), style.FontWeight(600), style.TextColor(pal.TextPrimary))
+						ui.Box().Style(style.Padding(2, 7), style.Radius(999), style.Background(pal.KeycapBg)).Children(func() {
+							ui.Textf("v%s", ver).Style(style.FontSize(11), style.FontWeight(500), style.TextColor(pal.TextSecondary))
 						})
 					})
-					ui.Text(c, "轻量原生 macOS 截图、矢量标注与悬浮贴图工具").FontSize(12).TextColor(pal.TextSecondary)
+					ui.Text("轻量原生 macOS 截图、矢量标注与悬浮贴图工具").Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
 				})
 			})
 
-			ui.Button(c.Key("open_github"), "GitHub 仓库").OnClick(func() {
+			ui.Button("GitHub 仓库").Key("open_github").OnClick(func() {
 				if st.Actions.OpenURL != nil {
 					_ = st.Actions.OpenURL(pingoRepoURL)
 				}
 			})
 		})
 
-	prefsGroup(c, pal, "软件更新", func() {
-		prefsRow(c, pal, "自动检测 GitHub Release 更新", "按设定周期在后台静默检查新版本", func() {
-			if ui.Switch(c.Key("auto_update"), &st.Config.Update.AutoCheck).Changed() {
-				st.persist(c, "已保存")
-			}
-		})
-		if st.Config.Update.AutoCheck {
-			prefsDivider(c, pal)
-			prefsRow(c, pal, "检测频率", "避免频繁请求 GitHub API", func() {
-				if ui.Segmented(c.Key("interval_seg"), &st.IntervalIndex, "每天", "每 3 天", "每周").Changed() {
-					st.Config.Update.IntervalHours = indexToInterval(st.IntervalIndex)
-					st.persist(c, "检测周期已更新")
-				}
+	prefsGroup(pal, "软件更新", func() {
+		prefsRow(pal, "自动检测 GitHub Release 更新", "按设定周期在后台静默检查新版本", func() {
+			ui.Switch(st.AutoCheckUpdate, "").Key("auto_update").OnChange(func() {
+				st.Config.Update.AutoCheck = st.AutoCheckUpdate.Get()
+				st.persist("已保存")
 			})
-		}
-		prefsDivider(c, pal)
-		statusTitle, statusSub := formatUpdateStatus(st)
-		prefsRow(c, pal, statusTitle, statusSub, func() {
-			btnLabel := "立即检查"
-			if st.CheckingUpdates {
-				btnLabel = "检查中…"
-			}
-			btn := ui.Button(c.Key("check_updates_btn"), btnLabel)
-			if st.CheckingUpdates {
-				btn.Disabled(true)
-			}
-			btn.OnClick(func() {
-				if st.CheckingUpdates || st.Actions.CheckUpdates == nil {
-					return
-				}
-				st.CheckingUpdates = true
-				st.UpdateError = ""
-				c.Invalidate()
-				go func() {
-					info, err := st.Actions.CheckUpdates()
-					runOnUI(func() {
-						st.CheckingUpdates = false
-						if err != nil {
-							st.UpdateError = err.Error()
-						} else {
-							st.UpdateError = ""
-							if info != nil {
-								st.UpdateInfo = info
-								if !info.CheckedAt.IsZero() {
-									st.Config.Update.LastCheckedAt = info.CheckedAt
+		})
+		// How often to check is set only while checking is on.
+		ui.Show(func() bool { return st.AutoCheckUpdate.Get() }, func() {
+			prefsDivider(pal)
+			prefsRow(pal, "检测频率", "避免频繁请求 GitHub API", func() {
+				ui.Segmented(st.IntervalIndex, "每天", "每 3 天", "每周").Key("interval_seg").OnChange(func() {
+					st.Config.Update.IntervalHours = indexToInterval(st.IntervalIndex.Get())
+					st.persist("检测周期已更新")
+				})
+			})
+		})
+		prefsDivider(pal)
+		prefsRow(pal,
+			func() string {
+				st.ver.Get()
+				title, _ := formatUpdateStatus(st)
+				return title
+			},
+			func() string {
+				st.ver.Get()
+				_, subtitle := formatUpdateStatus(st)
+				return subtitle
+			},
+			func() {
+				ui.Button(func() string {
+					st.ver.Get()
+					if st.CheckingUpdates {
+						return "检查中…"
+					}
+					return "立即检查"
+				}).
+					Key("check_updates_btn").
+					Disabled(func() bool {
+						st.ver.Get()
+						return st.CheckingUpdates
+					}).
+					OnClick(func() {
+						if st.CheckingUpdates || st.Actions.CheckUpdates == nil {
+							return
+						}
+						st.CheckingUpdates = true
+						st.UpdateError = ""
+						st.Touch()
+						go func() {
+							info, err := st.Actions.CheckUpdates()
+							// The check runs off the window's thread: its result
+							// comes back as a posted function, on the main thread.
+							c.Post(func() {
+								st.CheckingUpdates = false
+								if err != nil {
+									st.UpdateError = err.Error()
+								} else {
+									st.UpdateError = ""
+									if info != nil {
+										st.UpdateInfo = info
+										if !info.CheckedAt.IsZero() {
+											st.Config.Update.LastCheckedAt = info.CheckedAt
+										}
+									}
 								}
-							}
-						}
-						if c.Valid() {
-							c.Invalidate()
-						}
+								st.Touch()
+							})
+						}()
 					})
-				}()
 			})
-		})
 	})
 
-	if st.UpdateInfo != nil && st.UpdateInfo.HasUpdate {
+	// The release the last check found, if it found one. The card is made for
+	// that release and again for another.
+	ui.DynamicOn(func() string {
+		st.ver.Get()
+		if st.UpdateInfo == nil || !st.UpdateInfo.HasUpdate {
+			return ""
+		}
+		return st.UpdateInfo.TagName + "@" + st.UpdateInfo.LatestVersion
+	}, func(release string) {
+		if release == "" {
+			return
+		}
 		info := st.UpdateInfo
-		ui.Column(c).
-			FillWidth().
-			Padding(16).
-			Gap(10).
-			Radius(10).
-			Background(pal.UpdateCardBg).
-			Border(1, pal.UpdateBorder).
+		ui.Column().
+			Style(style.Width(style.Fill), style.Padding(16), style.Gap(10), style.Radius(10), style.Background(pal.UpdateCardBg), style.BorderWidth(1), style.BorderColor(pal.UpdateBorder)).
 			Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
+				ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
 					title := fmt.Sprintf("发现新版本 %s", info.TagName)
 					if info.TagName == "" {
 						title = fmt.Sprintf("发现新版本 v%s", info.LatestVersion)
 					}
-					ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(pal.TextPrimary)
+					ui.Text(title).Style(style.FontSize(14), style.FontWeight(600), style.TextColor(pal.TextPrimary))
 					if !info.PublishedAt.IsZero() {
-						ui.Text(c, info.PublishedAt.Local().Format("2006-01-02")).FontSize(11.5).TextColor(pal.TextMuted)
+						ui.Text(info.PublishedAt.Local().Format("2006-01-02")).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
 					}
 				})
 
 				if notes := summarizeReleaseNotes(info.Notes, 5); notes != "" {
-					ui.Text(c, notes).FontSize(12).TextColor(pal.TextSecondary)
+					ui.Text(notes).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
 				}
 
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
 					dlLabel := "下载更新"
 					if info.AssetName != "" {
 						dlLabel = "下载 " + info.AssetName
 					}
-					ui.PrimaryButton(c.Key("download_update"), dlLabel).OnClick(func() {
+					ui.PrimaryButton(dlLabel).Key("download_update").OnClick(func() {
 						target := info.DownloadURL
 						if target == "" {
 							target = info.HTMLURL
@@ -963,7 +1150,7 @@ func prefsUpdatesPane(c *ui.Context, st *PrefsState, pal prefsThemePalette, icon
 							_ = st.Actions.OpenURL(target)
 						}
 					})
-					ui.Button(c.Key("view_release_notes"), "查看发布说明").OnClick(func() {
+					ui.Button("查看发布说明").Key("view_release_notes").OnClick(func() {
 						target := info.HTMLURL
 						if target == "" {
 							target = pingoReleasesURL
@@ -974,42 +1161,35 @@ func prefsUpdatesPane(c *ui.Context, st *PrefsState, pal prefsThemePalette, icon
 					})
 				})
 			})
-	}
+	})
 }
 
-func prefsGroup(c *ui.Context, pal prefsThemePalette, caption string, content func()) {
-	ui.Column(c).FillWidth().Gap(6).Children(func() {
+func prefsGroup(pal prefsThemePalette, caption string, content func()) {
+	ui.Column().Style(style.Width(style.Fill), style.Gap(6)).Children(func() {
 		if caption != "" {
-			ui.Text(c, caption).FontSize(11.5).FontWeight(600).TextColor(pal.TextMuted).Padding(0, 4)
+			ui.Text(caption).Style(style.FontSize(11.5), style.FontWeight(600), style.TextColor(pal.TextMuted), style.Padding(0, 4))
 		}
-		ui.Column(c).
-			FillWidth().
-			Radius(10).
-			Background(pal.Card).
-			Border(1, pal.CardBorder).
+		ui.Column().
+			Style(style.Width(style.Fill), style.Radius(10), style.Background(pal.Card), style.BorderWidth(1), style.BorderColor(pal.CardBorder)).
 			Children(content)
 	})
 }
 
-func prefsDivider(c *ui.Context, pal prefsThemePalette) {
-	ui.Box(c).FillWidth().Padding(0, 14).Children(func() {
-		ui.Box(c).FillWidth().Height(1).Background(pal.Divider)
+func prefsDivider(pal prefsThemePalette) {
+	ui.Box().Style(style.Width(style.Fill), style.Padding(0, 14)).Children(func() {
+		ui.Box().Style(style.Width(style.Fill), style.Height(1), style.Background(pal.Divider))
 	})
 }
 
-func prefsRow(c *ui.Context, pal prefsThemePalette, title, subtitle string, control func()) {
-	ui.Row(c).
-		FillWidth().
-		Padding(11, 14).
-		Gap(16).
-		AlignItems(ui.Center).
-		Justify(ui.SpaceBetween).
+// prefsRow is a titled row of a group, with its control at the end. title and
+// subtitle are text, or a function, signal or memo giving it, which the row follows.
+func prefsRow[T, S ui.StringValue](pal prefsThemePalette, title T, subtitle S, control func()) {
+	ui.Row().
+		Style(style.Width(style.Fill), style.Padding(11, 14), style.Gap(16), style.Align(style.Center), style.Justify(style.SpaceBetween)).
 		Children(func() {
-			ui.Column(c).Gap(2).Grow(1).Children(func() {
-				ui.Text(c, title).FontSize(13).FontWeight(500).TextColor(pal.TextPrimary)
-				if subtitle != "" {
-					ui.Text(c, subtitle).FontSize(11.5).TextColor(pal.TextMuted)
-				}
+			ui.Column().Style(style.Gap(2), style.Grow(1)).Children(func() {
+				ui.Text(title).Style(style.FontSize(13), style.FontWeight(500), style.TextColor(pal.TextPrimary))
+				ui.Text(subtitle).Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
 			})
 			if control != nil {
 				control()
@@ -1017,67 +1197,113 @@ func prefsRow(c *ui.Context, pal prefsThemePalette, title, subtitle string, cont
 		})
 }
 
-func permissionRowModern(c *ui.Context, pal prefsThemePalette, name, desc string, granted bool, onOpen func()) {
-	prefsRow(c, pal, name, desc, func() {
-		ui.Row(c).AlignItems(ui.Center).Gap(8).Children(func() {
-			statusText := "未授权"
-			dotCol := pal.Warning
-			bgCol := pal.WarningBg
-			if granted {
-				statusText = "已授权"
-				dotCol = pal.Success
-				bgCol = pal.SuccessBg
-			}
-			ui.Row(c).
-				Padding(3, 9).
-				Radius(999).
-				Gap(5).
-				AlignItems(ui.Center).
-				Background(bgCol).
+// permissionRowModern is a row telling whether a permission is granted, with
+// the button to get it while granted reports it is not.
+func permissionRowModern(pal prefsThemePalette, name, desc string, granted func() bool, onOpen func()) {
+	prefsRow(pal, name, desc, func() {
+		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
+			ui.Row().
+				Style(style.Padding(3, 9), style.Radius(999), style.Gap(5), style.Align(style.Center), style.Background(func() style.Color {
+					if granted() {
+						return pal.SuccessBg()
+					}
+					return pal.WarningBg()
+				})).
 				Children(func() {
-					ui.Box(c).Width(6).Height(6).Radius(3).Background(dotCol)
-					ui.Text(c, statusText).FontSize(11.5).FontWeight(500).TextColor(dotCol)
+					ui.Box().Style(style.Width(6), style.Height(6), style.Radius(3), style.Background(func() style.Color {
+						if granted() {
+							return pal.Success()
+						}
+						return pal.Warning()
+					}))
+					ui.Text(func() string {
+						if granted() {
+							return "已授权"
+						}
+						return "未授权"
+					}).Style(style.FontSize(11.5), style.FontWeight(500), style.TextColor(func() style.Color {
+						if granted() {
+							return pal.Success()
+						}
+						return pal.Warning()
+					}))
 				})
-			if !granted {
-				ui.Button(c.Key("perm_"+name), "前往授权").OnClick(onOpen)
-			}
+			ui.Show(func() bool { return !granted() }, func() {
+				ui.Button("前往授权").Key("perm_" + name).OnClick(onOpen)
+			})
 		})
 	})
 }
 
-func hotkeyRowModern(c *ui.Context, st *PrefsState, pal prefsThemePalette, label, desc, field, current string) {
-	recording := st.RecordingField == field
-	displayText := formatMacKeycap(current)
-	if recording {
-		displayText = "按下组合键…"
+// hotkeyRowModern is a row showing a shortcut as a keycap. A click on the
+// keycap starts recording into field: the keycap then takes the keys pressed,
+// the next combination it can name being the shortcut, until Escape gives the
+// recording up. current gives the shortcut as it is set.
+func hotkeyRowModern(st *PrefsState, pal prefsThemePalette, label, desc, field string, current func() string) {
+	recording := func() bool {
+		st.ver.Get()
+		return st.RecordingField == field
 	}
-	prefsRow(c, pal, label, desc, func() {
-		bg := pal.KeycapBg
-		border := pal.KeycapBorder
-		textCol := pal.TextPrimary
-		if recording {
-			bg = pal.AccentSoft
-			border = pal.Accent
-			textCol = pal.Accent
-		}
-		btn := ui.ButtonBase(c.Key("hk_"+field)).
-			Padding(5, 11).
-			Radius(6).
-			MinWidth(86).
-			AlignItems(ui.Center).
-			Justify(ui.Center).
-			Background(bg).
-			Border(1, border).
+	prefsRow(pal, label, desc, func() {
+		var keycap ui.Element
+		keycap = ui.ButtonBase().Key("hk_"+field).
+			Style(
+				style.Padding(5, 11), style.Radius(6), style.MinWidth(86), style.Align(style.Center), style.Justify(style.Center),
+				style.Background(func() style.Color {
+					if recording() {
+						return pal.AccentSoft()
+					}
+					return pal.KeycapBg()
+				}),
+				style.BorderWidth(1),
+				style.BorderColor(func() style.Color {
+					if recording() {
+						return pal.Accent()
+					}
+					return pal.KeycapBorder()
+				}),
+			).
 			OnClick(func() {
 				if st.RecordingField == field {
 					st.RecordingField = ""
 				} else {
 					st.RecordingField = field
 				}
-				c.Invalidate()
+				st.Touch()
+				// The keys pressed reach the keycap while it has the focus.
+				keycap.Focus()
+			}).
+			OnKey(func(ev ui.KeyEvent) bool {
+				if st.RecordingField != field {
+					return false
+				}
+				if ev.Key == ui.KeyEscape {
+					st.RecordingField = ""
+					st.Touch()
+					return true
+				}
+				acc, ok := formatAccelerator(ev.Mods, ev.Key)
+				if !ok {
+					return true
+				}
+				setRecordedHotkey(&st.Config.Hotkeys, field, acc)
+				st.RecordingField = ""
+				st.RefreshConflicts()
+				st.persist("快捷键已更新")
+				return true
 			})
-		btn.Children(func() {
-			ui.Text(c, displayText).FontSize(12).FontWeight(500).TextColor(textCol).SingleLine()
+		keycap.Children(func() {
+			ui.Text(func() string {
+				if recording() {
+					return "按下组合键…"
+				}
+				return formatMacKeycap(current())
+			}).Style(style.FontSize(12), style.FontWeight(500), style.TextColor(func() style.Color {
+				if recording() {
+					return pal.Accent()
+				}
+				return pal.TextPrimary()
+			}), style.SingleLine(true))
 		})
 	})
 }
@@ -1258,6 +1484,25 @@ func setRecordedHotkey(hk *core.HotkeyConfig, field, val string) {
 	case "clear_ct":
 		hk.ClearClickThrough = val
 	}
+}
+
+// hotkeyValue is the shortcut set for field, as setRecordedHotkey sets it.
+func hotkeyValue(hk core.HotkeyConfig, field string) string {
+	switch field {
+	case "capture":
+		return hk.Capture
+	case "pin":
+		return hk.PinClipboard
+	case "ocr":
+		return hk.QuickOCR
+	case "scroll":
+		return hk.ScrollCapture
+	case "toggle_pins":
+		return hk.TogglePins
+	case "clear_ct":
+		return hk.ClearClickThrough
+	}
+	return ""
 }
 
 func formatAccelerator(mods ui.Modifiers, key ui.Key) (string, bool) {

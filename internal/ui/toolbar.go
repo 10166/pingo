@@ -5,6 +5,7 @@ import (
 	"math"
 
 	"github.com/10166/pingo/internal/core"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -77,329 +78,368 @@ func ComputeToolbarLayout(sel, screen core.LogicalRect, toolbarW, toolbarH float
 	}
 }
 
-// ToolbarView renders the smart-avoidance floating annotation toolbar and optional style bar.
-func ToolbarView(c *ui.Context, st *OverlayState, actions OverlayActions) {
-	if st == nil || !st.HasSelection {
-		return
-	}
+// alwaysActive marks a pill that keeps the primary (accent) look.
+var alwaysActive = func() bool { return true }
 
-	winW, winH := c.Size()
-	if winW <= 0 {
-		winW = float32(st.Display.Bounds.W)
-	}
-	if winH <= 0 {
-		winH = float32(st.Display.Bounds.H)
-	}
-	if winW <= 0 {
-		winW = 1440
-	}
-	if winH <= 0 {
-		winH = 900
+// Looks of the toolbar's buttons over their own while hovered, made once: the
+// attributes of a state, as a Hover, are constants, so a look that depends on
+// the state is switched on with When.
+var (
+	toolLookHover   = s.Hover(s.Background(ThemeTokens.SurfaceHover))
+	toolLookCurrent = s.Of(s.Background(ThemeTokens.Accent), s.Hover(s.Background(ThemeTokens.Accent)))
+	pillLookHover   = s.Hover(s.Background(ThemeTokens.SurfaceHover))
+	pillLookActive  = s.Of(s.Background(ThemeTokens.Accent), s.Hover(s.Background(s.RGB(79, 146, 252))))
+	noHover         = s.Hover()
+)
+
+// ToolbarView renders the smart-avoidance floating annotation toolbar and optional style bar.
+// It is made while the toolbar is shown; every part follows the overlay state through
+// the signals st.Touch bumps.
+func ToolbarView(st *OverlayState, actions OverlayActions) {
+	if st == nil {
+		return
 	}
 
 	const toolbarW = 700.0
 	const toolbarH = 44.0
-	screen := core.LogicalRect{W: float64(winW), H: float64(winH)}
-	layout := ComputeToolbarLayout(st.Selection, screen, minFloat(toolbarW, float64(winW)-16), toolbarH)
-	st.ToolbarRect = layout.Rect
 
-	activeTool := core.ToolSelect
-	style := DefaultAnnotationStyle()
-	canUndo, canRedo := false, false
-	if st.Doc != nil {
-		activeTool = st.Doc.ActiveTool()
-		style = st.Doc.Style()
-		canUndo = st.Doc.CanUndo()
-		canRedo = st.Doc.CanRedo()
-	}
+	// The layout follows the selection and the window size; st.ToolbarRect mirrors it
+	// for the canvas hit test.
+	layout := ui.NewMemo(func() ToolbarLayout {
+		st.ver.Get()
+		w, h := overlayWinSize(st)
+		screen := core.LogicalRect{W: float64(w), H: float64(h)}
+		return ComputeToolbarLayout(st.Selection, screen, minFloat(toolbarW, float64(w)-16), toolbarH)
+	})
+	ui.Watch(layout.Get, func(l, _ ToolbarLayout) { st.ToolbarRect = l.Rect })
 
-	bar := ui.Row(c).
-		Absolute().
-		Left(float32(layout.Rect.X)).
-		Top(float32(layout.Rect.Y)).
-		Height(float32(layout.Rect.H)).
-		Padding(4, 8).
-		Gap(2).
-		AlignItems(ui.Center).
-		Radius(11).
-		Background(ThemeTokens.SurfaceGlass).
-		Border(1, ThemeTokens.BorderBright).
-		Shadow(0, 8, 22, 0, ThemeTokens.ShadowColor).
-		ZIndex(20)
+	bar := ui.Row().
+		Style(
+			s.Position(s.Absolute),
+			s.Left(func() float32 { return float32(layout.Get().Rect.X) }),
+			s.Top(func() float32 { return float32(layout.Get().Rect.Y) }),
+			s.Height(toolbarH),
+			s.Padding(4, 8), s.Gap(2), s.Align(s.Center), s.Radius(11),
+			s.Background(ThemeTokens.SurfaceGlass),
+			s.BorderWidth(1), s.BorderColor(ThemeTokens.BorderBright),
+			s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 22, Spread: 0, Color: ThemeTokens.ShadowColor}),
+			s.ZIndex(20),
+		)
 
 	bar.Children(func() {
 		// 12 Annotation Tools
 		for _, meta := range AllTools {
 			tm := meta
-			selected := activeTool == tm.Tool
-			bg := ui.Color{}
-			fg := ThemeTokens.TextSecondary
-			if selected {
-				bg = ThemeTokens.Accent
-				fg = ui.RGB(255, 255, 255)
+			isCurrent := func() bool {
+				st.ver.Get()
+				return st.activeTool() == tm.Tool
 			}
-			btn := ui.ButtonBase(c).
-				Width(26).
-				Height(28).
-				Shrink(0).
-				Radius(6).
-				Background(bg).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
-				Tooltip(tm.Tooltip)
-			if !selected && btn.Hovered() {
-				btn.Background(ThemeTokens.SurfaceHover)
-			}
-			btn.OnClick(func() {
-				if st.Doc != nil {
-					st.Doc.SetActiveTool(tm.Tool)
-					if tm.Tool != core.ToolSelect {
-						st.ShowStylePopover = true
+			ui.ButtonBase().
+				Style(
+					s.Width(26), s.Height(28), s.NoShrink(true), s.Radius(6),
+					s.Background(s.Transparent),
+					toolLookHover,
+					s.When(isCurrent, toolLookCurrent),
+					s.Align(s.Center), s.Justify(s.Center),
+				).
+				Tooltip(tm.Tooltip).
+				OnClick(func() {
+					if st.Doc != nil {
+						st.Doc.SetActiveTool(tm.Tool)
+						if tm.Tool != core.ToolSelect {
+							st.ShowStylePopover = true
+						}
+						st.Touch()
 					}
-					c.Invalidate()
-				}
-			})
-			btn.Children(func() {
-				ui.Text(c, tm.Glyph).FontSize(13).FontWeight(600).TextColor(fg)
-			})
+				}).
+				Children(func() {
+					ui.Text(tm.Glyph).Style(s.FontSize(13), s.FontWeight(600), s.TextColor(func() s.Color {
+						if isCurrent() {
+							return s.RGB(255, 255, 255)
+						}
+						return ThemeTokens.TextSecondary
+					}))
+				})
 		}
 
 		// Divider
-		ui.Box(c).Width(1).Height(22).Shrink(0).MarginX(3).Background(ThemeTokens.BorderSubtle)
+		ui.Box().Style(s.Width(1), s.Height(22), s.NoShrink(true), s.Margin(0, 3, 0, 3), s.Background(ThemeTokens.BorderSubtle))
 
 		// Style swatch trigger
-		ui.ButtonBase(c).
-			Width(24).
-			Height(24).
-			Shrink(0).
-			Radius(12).
-			Background(ToUIColor(style.Color)).
-			Border(2, ThemeTokens.BorderBright).
+		ui.ButtonBase().
+			Style(
+				s.Width(24), s.Height(24), s.NoShrink(true), s.Radius(12),
+				s.Background(func() s.Color {
+					st.ver.Get()
+					if st.Doc == nil {
+						return ToUIColor(DefaultAnnotationStyle().Color)
+					}
+					return ToUIColor(st.Doc.Style().Color)
+				}),
+				s.BorderWidth(2), s.BorderColor(ThemeTokens.BorderBright),
+			).
 			Tooltip("颜色与粗细").
 			OnClick(func() {
 				st.ShowStylePopover = !st.ShowStylePopover
-				c.Invalidate()
+				st.Touch()
 			})
 
 		// Undo / Redo
-		toolbarIconButton(c, "↶", "撤销 (Cmd+Z)", !canUndo, func() {
+		toolbarIconButton("↶", "撤销 (Cmd+Z)", func() bool {
+			st.ver.Get()
+			return st.Doc == nil || !st.Doc.CanUndo()
+		}, func() {
 			if st.Doc != nil && st.Doc.Undo() {
-				c.Invalidate()
+				st.Touch()
 			}
 		})
-		toolbarIconButton(c, "↷", "重做 (Cmd+Shift+Z)", !canRedo, func() {
+		toolbarIconButton("↷", "重做 (Cmd+Shift+Z)", func() bool {
+			st.ver.Get()
+			return st.Doc == nil || !st.Doc.CanRedo()
+		}, func() {
 			if st.Doc != nil && st.Doc.Redo() {
-				c.Invalidate()
+				st.Touch()
 			}
 		})
 
 		// Divider
-		ui.Box(c).Width(1).Height(22).Shrink(0).MarginX(3).Background(ThemeTokens.BorderSubtle)
+		ui.Box().Style(s.Width(1), s.Height(22), s.NoShrink(true), s.Margin(0, 3, 0, 3), s.Background(ThemeTokens.BorderSubtle))
 
 		// OCR, Scroll, Pin, Save, Cancel, Copy
-		toolbarActionPill(c, "OCR", "识别文字与二维码 (Cmd+O)", false, func() {
-			triggerOverlayOCR(c, st)
+		toolbarActionPill("OCR", "识别文字与二维码 (Cmd+O)", nil, func() {
+			triggerOverlayOCR(st)
 		})
-		toolbarActionPill(c, "长图", "滚动长截图", false, func() {
+		toolbarActionPill("长图", "滚动长截图", nil, func() {
 			if actions.OnStartScroll != nil {
 				actions.OnStartScroll(st.Selection)
 			}
 		})
-		toolbarActionPill(c, "贴图", "生成悬浮贴图 (⌃2)", false, func() {
+		toolbarActionPill("贴图", "生成悬浮贴图 (⌃2)", nil, func() {
 			if actions.OnPin != nil {
 				actions.OnPin(st.Selection, st.annotationItems())
 			}
 		})
-		toolbarActionPill(c, "保存", "保存文件 (Cmd+S)", false, func() {
+		toolbarActionPill("保存", "保存文件 (Cmd+S)", nil, func() {
 			if actions.OnSave != nil {
 				actions.OnSave(st.Selection, st.annotationItems())
 			}
 		})
-		toolbarIconButton(c, "✕", "取消 (Esc)", false, func() {
+		toolbarIconButton("✕", "取消 (Esc)", nil, func() {
 			if actions.OnCancel != nil {
 				actions.OnCancel()
 			}
 		})
-		toolbarActionPill(c, "复制", "复制图像 (Return)", true, func() {
+		toolbarActionPill("复制", "复制图像 (Return)", alwaysActive, func() {
 			if actions.OnCopy != nil {
 				actions.OnCopy(st.Selection, st.annotationItems())
 			}
 		})
 	})
 
-	// Secondary Style Bar (colors, stroke width, font size, blur/mosaic radius)
-	if st.ShowStylePopover && st.Doc != nil {
-		popW := float32(430)
-		popH := float32(40)
-		popX := clampFloat32(float32(layout.Rect.X), 8, maxFloat32(8, winW-popW-8))
-		popY := float32(layout.Rect.Bottom() + 6)
-		if layout.FlipPopUp {
-			popY = float32(layout.Rect.Y) - popH - 6
+	// Secondary Style Bar (colors, stroke width, font size, blur/mosaic radius).
+	// It is made for one showing of the popover, so the palette is read once; the
+	// chosen swatch and the per-tool options follow the document's style.
+	ui.Show(func() bool {
+		st.ver.Get()
+		return st.ShowStylePopover && st.Doc != nil
+	}, func() {
+		const popW = float32(430)
+		const popH = float32(40)
+		popX := func() float32 {
+			w, _ := overlayWinSize(st)
+			return clampFloat32(float32(layout.Get().Rect.X), 8, maxFloat32(8, w-popW-8))
 		}
-		popY = clampFloat32(popY, 8, maxFloat32(8, winH-popH-8))
+		popY := func() float32 {
+			_, h := overlayWinSize(st)
+			l := layout.Get()
+			y := float32(l.Rect.Bottom() + 6)
+			if l.FlipPopUp {
+				y = float32(l.Rect.Y) - popH - 6
+			}
+			return clampFloat32(y, 8, maxFloat32(8, h-popH-8))
+		}
 
-		ui.Row(c).
-			Absolute().
-			Left(popX).
-			Top(popY).
-			Width(popW).
-			Height(popH).
-			Padding(4, 10).
-			Gap(6).
-			AlignItems(ui.Center).
-			Radius(9).
-			Background(ThemeTokens.SurfaceElevated).
-			Border(1, ThemeTokens.BorderBright).
-			Shadow(0, 6, 16, 0, ThemeTokens.ShadowColor).
-			ZIndex(22).
+		ui.Row().
+			Style(
+				s.Position(s.Absolute),
+				s.Left(popX), s.Top(popY), s.Width(popW), s.Height(popH),
+				s.Padding(4, 10), s.Gap(6), s.Align(s.Center), s.Radius(9),
+				s.Background(ThemeTokens.SurfaceElevated),
+				s.BorderWidth(1), s.BorderColor(ThemeTokens.BorderBright),
+				s.Shadow(s.BoxShadow{X: 0, Y: 6, Blur: 16, Spread: 0, Color: ThemeTokens.ShadowColor}),
+				s.ZIndex(22),
+			).
 			Children(func() {
 				// 8 Preset Colors
 				for _, col := range AnnotationColorPalette {
 					swatchCol := col
-					isCurrent := style.Color == swatchCol
-					borderCol := ThemeTokens.BorderSubtle
-					bw := float32(1)
-					if isCurrent {
-						borderCol = ui.RGB(255, 255, 255)
-						bw = 2
+					isCurrentColor := func() bool {
+						st.ver.Get()
+						return st.Doc != nil && st.Doc.Style().Color == swatchCol
 					}
-					ui.ButtonBase(c).
-						Width(18).
-						Height(18).
-						Radius(9).
-						Background(ToUIColor(swatchCol)).
-						Border(bw, borderCol).
+					ui.ButtonBase().
+						Style(
+							s.Width(18), s.Height(18), s.Radius(9), s.Background(ToUIColor(swatchCol)),
+							s.BorderWidth(func() float32 {
+								if isCurrentColor() {
+									return 2
+								}
+								return 1
+							}),
+							s.BorderColor(func() s.Color {
+								if isCurrentColor() {
+									return s.RGB(255, 255, 255)
+								}
+								return ThemeTokens.BorderSubtle
+							}),
+						).
 						OnClick(func() {
-							s := st.Doc.Style()
-							s.Color = swatchCol
-							st.Doc.SetStyle(s)
-							c.Invalidate()
+							if st.Doc == nil {
+								return
+							}
+							style := st.Doc.Style()
+							style.Color = swatchCol
+							st.Doc.SetStyle(style)
+							st.Touch()
 						})
 				}
 
-				ui.Box(c).Width(1).Height(20).MarginX(2).Background(ThemeTokens.BorderSubtle)
+				ui.Box().Style(s.Width(1), s.Height(20), s.Margin(0, 2, 0, 2), s.Background(ThemeTokens.BorderSubtle))
 
-				// Stroke width / Font size / Blur strength control
-				switch activeTool {
-				case core.ToolText:
-					for _, fs := range []float64{14, 18, 24, 32} {
-						size := fs
-						active := math.Abs(style.FontSize-size) < 0.5
-						toolbarActionPill(c, fmt.Sprintf("%dpt", int(size)), "字号", active, func() {
-							s := st.Doc.Style()
-							s.FontSize = size
-							st.Doc.SetStyle(s)
-							c.Invalidate()
-						})
+				// Stroke width / Font size / Blur strength control, chosen by the
+				// active tool; the options are made again when that tool changes.
+				ui.DynamicOn(func() core.ToolType {
+					st.ver.Get()
+					return st.activeTool()
+				}, func(tool core.ToolType) {
+					setStyle := func(change func(style *core.AnnotationStyle)) {
+						if st.Doc == nil {
+							return
+						}
+						style := st.Doc.Style()
+						change(&style)
+						st.Doc.SetStyle(style)
+						st.Touch()
 					}
-				case core.ToolMosaic, core.ToolBlur:
-					for _, level := range []struct {
-						label  string
-						block  int
-						radius float64
-					}{
-						{"弱", 8, 6},
-						{"中", 14, 12},
-						{"强", 22, 20},
-					} {
-						lv := level
-						active := (activeTool == core.ToolMosaic && style.MosaicBlock == lv.block) ||
-							(activeTool == core.ToolBlur && math.Abs(style.BlurRadius-lv.radius) < 1)
-						toolbarActionPill(c, lv.label, "遮挡强度", active, func() {
-							s := st.Doc.Style()
-							s.MosaicBlock = lv.block
-							s.BlurRadius = lv.radius
-							st.Doc.SetStyle(s)
-							c.Invalidate()
-						})
-					}
-				default:
-					for _, sw := range []float64{2, 4, 7, 10} {
-						wVal := sw
-						active := math.Abs(style.StrokeWidth-wVal) < 0.5
-						btn := ui.ButtonBase(c).
-							Width(24).
-							Height(24).
-							Radius(6).
-							Background(func() ui.Color {
-								if active {
-									return ThemeTokens.AccentSoft
-								}
-								return ui.Color{}
-							}()).
-							AlignItems(ui.Center).
-							Justify(ui.Center).
-							OnClick(func() {
-								s := st.Doc.Style()
-								s.StrokeWidth = wVal
-								st.Doc.SetStyle(s)
-								c.Invalidate()
+					switch tool {
+					case core.ToolText:
+						for _, fs := range []float64{14, 18, 24, 32} {
+							size := fs
+							toolbarActionPill(fmt.Sprintf("%dpt", int(size)), "字号", func() bool {
+								st.ver.Get()
+								return st.Doc != nil && math.Abs(st.Doc.Style().FontSize-size) < 0.5
+							}, func() {
+								setStyle(func(style *core.AnnotationStyle) { style.FontSize = size })
 							})
-						btn.Children(func() {
+						}
+					case core.ToolMosaic, core.ToolBlur:
+						for _, level := range []struct {
+							label  string
+							block  int
+							radius float64
+						}{
+							{"弱", 8, 6},
+							{"中", 14, 12},
+							{"强", 22, 20},
+						} {
+							lv := level
+							toolbarActionPill(lv.label, "遮挡强度", func() bool {
+								st.ver.Get()
+								if st.Doc == nil {
+									return false
+								}
+								style := st.Doc.Style()
+								return (tool == core.ToolMosaic && style.MosaicBlock == lv.block) ||
+									(tool == core.ToolBlur && math.Abs(style.BlurRadius-lv.radius) < 1)
+							}, func() {
+								setStyle(func(style *core.AnnotationStyle) {
+									style.MosaicBlock = lv.block
+									style.BlurRadius = lv.radius
+								})
+							})
+						}
+					default:
+						for _, sw := range []float64{2, 4, 7, 10} {
+							wVal := sw
+							isCurrentWidth := func() bool {
+								st.ver.Get()
+								return st.Doc != nil && math.Abs(st.Doc.Style().StrokeWidth-wVal) < 0.5
+							}
 							dot := float32(wVal) + 3
 							if dot > 13 {
 								dot = 13
 							}
-							ui.Box(c).Width(dot).Height(dot).Radius(dot / 2).Background(ThemeTokens.TextPrimary)
-						})
+							ui.ButtonBase().
+								Style(
+									s.Width(24), s.Height(24), s.Radius(6),
+									s.Background(func() s.Color {
+										if isCurrentWidth() {
+											return ThemeTokens.AccentSoft
+										}
+										return s.Transparent
+									}),
+									s.Align(s.Center), s.Justify(s.Center),
+								).
+								OnClick(func() {
+									setStyle(func(style *core.AnnotationStyle) { style.StrokeWidth = wVal })
+								}).
+								Children(func() {
+									ui.Box().Style(s.Width(dot), s.Height(dot), s.Radius(dot/2), s.Background(ThemeTokens.TextPrimary))
+								})
+						}
 					}
-				}
+				})
 			})
-	}
-}
-
-func toolbarIconButton(c *ui.Context, glyph, tip string, disabled bool, onClick func()) {
-	fg := ThemeTokens.TextPrimary
-	if disabled {
-		fg = ThemeTokens.TextMuted
-	}
-	btn := ui.ButtonBase(c).
-		Width(26).
-		Height(28).
-		Shrink(0).
-		Radius(6).
-		Disabled(disabled).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Tooltip(tip)
-	if !disabled && btn.Hovered() {
-		btn.Background(ThemeTokens.SurfaceHover)
-	}
-	btn.OnClick(onClick)
-	btn.Children(func() {
-		ui.Text(c, glyph).FontSize(14).TextColor(fg)
 	})
 }
 
-func toolbarActionPill(c *ui.Context, label, tip string, primary bool, onClick func()) {
-	bg := ThemeTokens.SurfaceCard
-	hoverBg := ThemeTokens.SurfaceHover
-	fg := ThemeTokens.TextPrimary
-	if primary {
-		bg = ThemeTokens.Accent
-		hoverBg = ui.RGB(79, 146, 252)
-		fg = ui.RGB(255, 255, 255)
-	}
-	btn := ui.ButtonBase(c).
-		Height(28).
-		Shrink(0).
-		Padding(0, 9).
-		Radius(6).
-		Background(bg).
-		AlignItems(ui.Center).
-		Justify(ui.Center).
-		Tooltip(tip)
-	if btn.Hovered() {
-		btn.Background(hoverBg)
-	}
-	btn.OnClick(onClick)
-	btn.Children(func() {
-		ui.Text(c, label).FontSize(11.5).FontWeight(600).TextColor(fg).SingleLine()
-	})
+// toolbarIconButton is a square glyph button. disabled is followed; nil means never disabled.
+func toolbarIconButton(glyph, tip string, disabled func() bool, onClick func()) {
+	isDisabled := func() bool { return disabled != nil && disabled() }
+	ui.ButtonBase().
+		Style(
+			s.Width(26), s.Height(28), s.NoShrink(true), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+			toolLookHover,
+			s.When(isDisabled, noHover),
+		).
+		Tooltip(tip).
+		Disabled(isDisabled).
+		OnClick(onClick).
+		Children(func() {
+			ui.Text(glyph).Style(s.FontSize(14), s.TextColor(func() s.Color {
+				if isDisabled() {
+					return ThemeTokens.TextMuted
+				}
+				return ThemeTokens.TextPrimary
+			}))
+		})
+}
+
+// toolbarActionPill is a compact labelled button. active is followed and gives the
+// primary (accent) look; nil means never active.
+func toolbarActionPill[V ui.StringValue](label V, tip string, active func() bool, onClick func()) {
+	isActive := func() bool { return active != nil && active() }
+	ui.ButtonBase().
+		Style(
+			s.Height(28), s.NoShrink(true), s.Padding(0, 9), s.Radius(6), s.Align(s.Center), s.Justify(s.Center),
+			s.Background(ThemeTokens.SurfaceCard),
+			pillLookHover,
+			s.When(isActive, pillLookActive),
+		).
+		Tooltip(tip).
+		OnClick(onClick).
+		Children(func() {
+			ui.Text(label).Style(s.FontSize(11.5), s.FontWeight(600), s.TextColor(func() s.Color {
+				if isActive() {
+					return s.RGB(255, 255, 255)
+				}
+				return ThemeTokens.TextPrimary
+			}), s.SingleLine(true))
+		})
 }
 
 // InlineTextEditorView renders the IME-aware inline text input at the clicked annotation position.
-func InlineTextEditorView(c *ui.Context, st *OverlayState) {
+func InlineTextEditorView(st *OverlayState) {
 	if st == nil || !st.EditingText {
 		return
 	}
@@ -415,46 +455,43 @@ func InlineTextEditorView(c *ui.Context, st *OverlayState) {
 	}
 
 	commit := func() {
-		if st.TextDraft != "" && st.Doc != nil {
+		if draft := st.TextDraft.Peek(); draft != "" && st.Doc != nil {
 			item := core.AnnotationItem{
 				Tool:   core.ToolText,
 				Points: []core.LogicalPoint{st.TextAnchor},
 				Bounds: core.LogicalRect{
 					X: st.TextAnchor.X,
 					Y: st.TextAnchor.Y,
-					W: math.Max(40, float64(len([]rune(st.TextDraft)))*style.FontSize*0.65),
+					W: math.Max(40, float64(len([]rune(draft)))*style.FontSize*0.65),
 					H: style.FontSize * 1.4,
 				},
-				Text:  st.TextDraft,
+				Text:  draft,
 				Style: style,
 			}
 			st.Doc.AddItem(item)
 		}
 		st.EditingText = false
-		st.TextDraft = ""
-		c.Invalidate()
+		st.TextDraft.Set("")
+		st.Touch()
 	}
 
-	ui.Row(c).
-		Absolute().
-		Left(x).
-		Top(y).
-		Gap(4).
-		Padding(4, 6).
-		Radius(6).
-		Background(ThemeTokens.SurfaceElevated).
-		Border(1.5, ThemeTokens.Accent).
-		AlignItems(ui.Center).
+	// The editor is made for one edit, at the anchor the click set.
+	ui.Row().
+		Style(s.Position(s.Absolute), s.Left(x), s.Top(y), s.Gap(4), s.Padding(4, 6), s.Radius(6), s.Background(ThemeTokens.SurfaceElevated), s.BorderWidth(1.5), s.BorderColor(ThemeTokens.Accent), s.Align(s.Center)).
 		Children(func() {
-			in := ui.TextInput(c, &st.TextDraft).
+			ui.TextInput(st.TextDraft).
+				Placeholder("输入文字 (支持中文输入法)...").
+				OnSubmit(commit).
+				// Escape cancels the edit before the field can take the key.
+				OnKey(func(ev ui.KeyEvent) bool {
+					if ev.Key == ui.KeyEscape {
+						st.cancelTextEditing()
+						return true
+					}
+					return false
+				}).
 				AutoFocus().
-				MinWidth(140).
-				FontSize(fs).
-				TextColor(ToUIColor(style.Color)).
-				Placeholder("输入文字 (支持中文输入法)...")
-			if in.Submitted() {
-				commit()
-			}
-			toolbarActionPill(c, "确定", "提交文字", true, commit)
+				Style(s.MinWidth(140), s.FontSize(fs), s.TextColor(ToUIColor(style.Color)))
+			toolbarActionPill("确定", "提交文字", alwaysActive, commit)
 		})
 }

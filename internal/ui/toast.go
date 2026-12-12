@@ -5,14 +5,25 @@ import (
 	"time"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
-// ToastState holds the payload for a lightweight floating notification.
+// ToastState holds the payload of a floating notification as signals, so the
+// reused toast window follows whatever Show sets.
 type ToastState struct {
-	Title  string
-	Detail string
-	Kind   string // "info", "success", "warning", "error"
+	Title  *ui.Signal[string]
+	Detail *ui.Signal[string]
+	Kind   *ui.Signal[string] // "info", "success", "warning", "error"
+}
+
+// NewToastState creates an empty ToastState.
+func NewToastState() *ToastState {
+	return &ToastState{
+		Title:  ui.NewSignal(""),
+		Detail: ui.NewSignal(""),
+		Kind:   ui.NewSignal("info"),
+	}
 }
 
 // ToastController manages a lightweight, click-through floating notification panel
@@ -27,7 +38,7 @@ type ToastController struct {
 // NewToastController creates a reusable floating ToastController.
 func NewToastController() *ToastController {
 	return &ToastController{
-		state: &ToastState{},
+		state: NewToastState(),
 	}
 }
 
@@ -47,11 +58,14 @@ func (tc *ToastController) Show(display mygo.Rectangle, title, detail, kind stri
 	tc.seq++
 	seq := tc.seq
 	st := tc.state
-	st.Title = title
-	st.Detail = detail
-	st.Kind = kind
 	win := tc.win
 	tc.mu.Unlock()
+
+	syncWindowState(win, func() {
+		st.Title.Set(title)
+		st.Detail.Set(detail)
+		st.Kind.Set(kind)
+	})
 
 	if win == nil || win.IsDestroyed() {
 		if !mygo.App.IsReady() {
@@ -69,9 +83,10 @@ func (tc *ToastController) Show(display mygo.Rectangle, title, detail, kind stri
 			IgnoreMouseEvents: true,
 			DisableResize:     true,
 			DisableMove:       true,
-			Content: ui.View(func(c *ui.Context) {
+			Content: ui.View(func() {
+				c := ui.Current()
 				c.SetTheme(PinGoDarkTheme())
-				ToastOverlayView(c, st)
+				ToastOverlayView(st)
 			}),
 		})
 		win.SetAlwaysOnTop(true)
@@ -85,7 +100,6 @@ func (tc *ToastController) Show(display mygo.Rectangle, title, detail, kind stri
 	}
 
 	win.ShowInactive()
-	win.Invalidate()
 
 	time.AfterFunc(duration, func() {
 		tc.mu.Lock()
@@ -108,13 +122,29 @@ func (tc *ToastController) Hide() {
 	}
 }
 
+// toastAccent maps a toast kind to its accent color.
+func toastAccent(kind *ui.Signal[string]) s.Color {
+	switch kind.Get() {
+	case "success":
+		return ThemeTokens.Success
+	case "warning":
+		return ThemeTokens.Warning
+	case "error":
+		return ThemeTokens.Danger
+	}
+	return ThemeTokens.Accent
+}
+
 // ToastOverlayView renders the compact glassmorphic floating toast card.
-func ToastOverlayView(c *ui.Context, st *ToastState) {
+func ToastOverlayView(st *ToastState) {
 	if st == nil {
 		return
 	}
-	c.Root().Background(ui.Transparent)
-	w, h := c.Size()
+	ui.Current().Root().Style(s.Background(s.Transparent))
+	// The toast window has a fixed size; the fallbacks cover a first frame laid out
+	// before the window reports one.
+	size := ui.Current().Size().Peek()
+	w, h := size.Width, size.Height
 	if w <= 0 {
 		w = 320
 	}
@@ -122,53 +152,17 @@ func ToastOverlayView(c *ui.Context, st *ToastState) {
 		h = 66
 	}
 
-	accent := ThemeTokens.Accent
-	switch st.Kind {
-	case "success":
-		accent = ThemeTokens.Success
-	case "warning":
-		accent = ThemeTokens.Warning
-	case "error":
-		accent = ThemeTokens.Danger
-	}
-
-	ui.Row(c).
-		Width(w).
-		Height(h).
-		Padding(10, 14).
-		Gap(10).
-		AlignItems(ui.Center).
-		Radius(12).
-		Background(ThemeTokens.SurfaceElevated).
-		Border(1, ThemeTokens.BorderBright).
-		Shadow(0, 8, 18, 0, ThemeTokens.ShadowColor).
+	ui.Row().
+		Style(s.Width(w), s.Height(h), s.Padding(10, 14), s.Gap(10), s.Align(s.Center), s.Radius(12), s.Background(ThemeTokens.SurfaceElevated), s.BorderWidth(1), s.BorderColor(ThemeTokens.BorderBright), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 18, Spread: 0, Color: ThemeTokens.ShadowColor})).
 		Children(func() {
-			ui.Box(c).Width(4).Height(34).Radius(2).Background(accent)
-			ui.Column(c).Grow(1).Gap(2).Children(func() {
-				ui.Text(c, st.Title).
-					FontSize(12.5).
-					FontWeight(600).
-					TextColor(ThemeTokens.TextPrimary).
-					SingleLine()
-				if st.Detail != "" {
-					ui.Text(c, st.Detail).
-						FontSize(11).
-						TextColor(ThemeTokens.TextSecondary).
-						SingleLine()
-				}
+			ui.Box().Style(s.Width(4), s.Height(34), s.Radius(2), s.Background(func() s.Color { return toastAccent(st.Kind) }))
+			ui.Column().Style(s.Grow(1), s.Gap(2)).Children(func() {
+				ui.Text(st.Title).
+					Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(ThemeTokens.TextPrimary), s.SingleLine(true))
+				ui.Show(func() bool { return st.Detail.Get() != "" }, func() {
+					ui.Text(st.Detail).
+						Style(s.FontSize(11), s.TextColor(ThemeTokens.TextSecondary), s.SingleLine(true))
+				})
 			})
 		})
-}
-
-// ShowContextToast displays an in-window toast via ui.Context.AddToast.
-func ShowContextToast(c *ui.Context, title, desc, kind string) {
-	if c == nil {
-		return
-	}
-	c.AddToast(ui.Toast{
-		Title:       title,
-		Description: desc,
-		Type:        kind,
-		Timeout:     1500 * time.Millisecond,
-	})
 }

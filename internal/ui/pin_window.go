@@ -9,6 +9,7 @@ import (
 
 	"github.com/10166/pingo/internal/core"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -35,6 +36,36 @@ type PinItemState struct {
 	OCRDragEnd      core.LogicalPoint
 	OCRHighlights   []core.NormalizedRect
 	OCRSelectedText string
+
+	// ver counts state changes, which the floating parts of the view follow;
+	// see Touch. canvas is the layer that draws the pin.
+	ver    *ui.Signal[uint64]
+	cursor *ui.Signal[s.CursorShape]
+	canvas ui.Element
+	// uiCtx is the window's context, taken as PinView is made: the shortcuts,
+	// the menu items and the posted results run outside the window's handlers
+	// too, where ui.Current panics.
+	uiCtx *ui.Context
+}
+
+// Touch marks the pin's state changed: the canvas paints again and the parts
+// that follow the state (badge, OCR pills, cursor) update. Run it on the UI
+// thread, after any change to what the pin shows.
+func (st *PinItemState) Touch() {
+	if st == nil || st.ver == nil {
+		return
+	}
+	st.canvas.Repaint()
+	st.cursor.Set(pinCursor(st))
+	st.ver.Update(func(v uint64) uint64 { return v + 1 })
+}
+
+// pinCursor is the pointer's shape over the pin: text while the OCR selection is on.
+func pinCursor(st *PinItemState) s.CursorShape {
+	if st != nil && st.OCRActive {
+		return s.CursorText
+	}
+	return s.CursorMove
 }
 
 // Release frees the pin's bitmap pixel/GPU backing immediately.
@@ -84,11 +115,15 @@ func NewPinItemState(spec core.PinSpec) *PinItemState {
 	if spec.ContentType == core.PinImage && spec.Image != nil {
 		bmp = ui.NewBitmap(spec.Image)
 	}
-	return &PinItemState{
+	st := &PinItemState{
 		Spec:     spec,
 		BaseSize: core.LogicalSize{W: baseW / spec.Scale, H: baseH / spec.Scale},
 		Bitmap:   bmp,
+		ver:      ui.NewSignal(uint64(0)),
+		cursor:   ui.NewSignal(s.CursorMove),
 	}
+	st.cursor.Set(pinCursor(st))
+	return st
 }
 
 // PinManager owns all active floating Pixel Pin windows.
@@ -148,9 +183,10 @@ func (pm *PinManager) CreatePin(spec core.PinSpec) (*PinItemState, error) {
 		Hidden:            hidden,
 		Opacity:           spec.Opacity,
 		IgnoreMouseEvents: spec.ClickThrough,
-		Content: ui.View(func(c *ui.Context) {
+		Content: ui.View(func() {
+			c := ui.Current()
 			c.SetTheme(PinGoDarkTheme())
-			PinView(c, st, actions, func() {
+			PinView(st, actions, func() {
 				pm.ClosePin(st.Spec.ID)
 			})
 		}),
@@ -256,8 +292,8 @@ func (pm *PinManager) ClearAllClickThrough() int {
 			cleared++
 			if st.win != nil && !st.win.IsDestroyed() {
 				st.win.SetIgnoreMouseEvents(false)
-				st.win.Invalidate()
 			}
+			st.Touch()
 		}
 	}
 	return cleared
@@ -272,82 +308,81 @@ func (pm *PinManager) Count() int {
 
 // PinView renders a floating Pixel Pin (image, text note, or HEX color card), collapsed thumbnail,
 // zoom/opacity badge, in-pin OCR selection overlay, and full context menu.
-func PinView(c *ui.Context, st *PinItemState, actions PinActions, onClose func()) {
+// The view is made once: the canvas repaints through st.Touch, and the floating
+// parts follow the signals that Touch bumps.
+func PinView(st *PinItemState, actions PinActions, onClose func()) {
+	c := ui.Current()
 	if st == nil {
 		return
 	}
-	c.Root().Background(ui.Transparent)
+	st.uiCtx = c
+	c.Root().Style(s.Background(s.Transparent))
 
-	w, h := c.Size()
-	if w <= 0 || h <= 0 {
-		b := effectivePinBounds(st)
-		w, h = float32(b.W), float32(b.H)
+	// The pin's size is the window's, which zoom and collapsing set.
+	winSize := func() (w, h float32) {
+		size := c.Size().Get()
+		w, h = size.Width, size.Height
+		if w <= 0 || h <= 0 {
+			b := effectivePinBounds(st)
+			w, h = float32(b.W), float32(b.H)
+		}
+		if w <= 0 {
+			w = 240
+		}
+		if h <= 0 {
+			h = 160
+		}
+		return w, h
 	}
-	if w <= 0 {
-		w = 240
-	}
-	if h <= 0 {
-		h = 160
+	copyOCRText := func(text, toast string) {
+		c.WriteClipboard(text)
+		if actions.OnCopyText != nil {
+			actions.OnCopyText(text)
+		}
+		c.Toast(toast)
 	}
 
 	// Shortcuts for Pin Window: Esc / Cmd+W closes, Cmd+O toggles live OCR, Cmd+C copies OCR text.
-	c.OnWindowShortcut(0, ui.KeyEscape, func() {
+	ui.Shortcut(0, ui.KeyEscape, func() {
 		if st.OCRLoading {
 			st.OCRSeq++
 			st.OCRLoading = false
-			c.Invalidate()
+			st.Touch()
 			return
 		}
 		if st.OCRActive {
 			st.OCRActive = false
 			st.OCRHighlights = nil
 			st.OCRSelectedText = ""
-			c.Invalidate()
+			st.Touch()
 			return
 		}
 		if onClose != nil {
 			onClose()
 		}
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyW, func() {
+	ui.Shortcut(ui.Cmd, ui.KeyW, func() {
 		if onClose != nil {
 			onClose()
 		}
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyO, func() {
-		triggerPinOCR(c, st, actions)
+	ui.Shortcut(ui.Cmd, ui.KeyO, func() {
+		triggerPinOCR(st, actions)
 	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyEqual, func() {
-		if !st.Spec.Collapsed {
-			applyCursorCenteredZoom(st, st.Spec.Scale*1.08, core.LogicalPoint{X: float64(w) / 2, Y: float64(h) / 2})
-			c.Invalidate()
+	zoomTo := func(scale float64) {
+		if st.Spec.Collapsed {
+			return
 		}
-	})
-	c.OnWindowShortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() {
-		if !st.Spec.Collapsed {
-			applyCursorCenteredZoom(st, st.Spec.Scale*1.08, core.LogicalPoint{X: float64(w) / 2, Y: float64(h) / 2})
-			c.Invalidate()
-		}
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyMinus, func() {
-		if !st.Spec.Collapsed {
-			applyCursorCenteredZoom(st, st.Spec.Scale/1.08, core.LogicalPoint{X: float64(w) / 2, Y: float64(h) / 2})
-			c.Invalidate()
-		}
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.Key0, func() {
-		if !st.Spec.Collapsed {
-			applyCursorCenteredZoom(st, 1.0, core.LogicalPoint{X: float64(w) / 2, Y: float64(h) / 2})
-			c.Invalidate()
-		}
-	})
-	c.OnWindowShortcut(ui.Cmd, ui.KeyC, func() {
+		w, h := winSize()
+		applyCursorCenteredZoom(st, scale, core.LogicalPoint{X: float64(w) / 2, Y: float64(h) / 2})
+	}
+	ui.Shortcut(ui.Cmd, ui.KeyEqual, func() { zoomTo(st.Spec.Scale * 1.08) })
+	ui.Shortcut(ui.Cmd|ui.Shift, ui.KeyEqual, func() { zoomTo(st.Spec.Scale * 1.08) })
+	ui.Shortcut(ui.Cmd, ui.KeyMinus, func() { zoomTo(st.Spec.Scale / 1.08) })
+	ui.Shortcut(ui.Cmd, ui.Key0, func() { zoomTo(1.0) })
+	ui.Shortcut(ui.Cmd, ui.KeyC, func() {
 		if st.OCRActive && st.OCRSelectedText != "" {
-			c.WriteClipboard(st.OCRSelectedText)
-			if actions.OnCopyText != nil {
-				actions.OnCopyText(st.OCRSelectedText)
-			}
-			c.Toast("已复制贴图文字")
+			copyOCRText(st.OCRSelectedText, "已复制贴图文字")
 			return
 		}
 		if actions.OnCopyImage != nil {
@@ -356,205 +391,172 @@ func PinView(c *ui.Context, st *PinItemState, actions PinActions, onClose func()
 		}
 	})
 
-	cursor := ui.CursorMove
-	if st.OCRActive {
-		cursor = ui.CursorText
-	}
-
-	root := ui.Box(c).
-		Width(w).
-		Height(h).
+	root := ui.Box().
+		Style(s.Width(s.Fill), s.Height(s.Fill)).
 		Focusable().
 		ContextMenu(func(m *ui.Menu) {
-			buildPinContextMenu(c, m, st, actions, onClose)
+			buildPinContextMenu(m, st, actions, onClose)
 		})
 
 	root.Children(func() {
-		ui.Box(c).
-			Absolute().
-			Left(0).
-			Top(0).
-			Width(w).
-			Height(h).
-			Cursor(cursor).
-			HandleInput(func(ev ui.InputEvent) bool {
-				return handlePinInput(c, st, actions, ev, float64(w), float64(h))
+		canvas := ui.Box().
+			Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Cursor(st.cursor)).
+			OnPointer(func(ev ui.PointerEvent) { handlePinPointer(st, actions, ev, winSize) }).
+			OnPinch(func(p ui.Pinch) { handlePinPinch(st, p) }).
+			OnScroll(func(ev ui.ScrollEvent) bool {
+				return handlePinScroll(st, ev, core.LogicalPoint{X: float64(ev.X), Y: float64(ev.Y)})
 			}).
 			Draw(func(p *ui.Painter, r ui.Rect) {
 				drawPinContent(p, st, r)
 			})
+		st.canvas = canvas
 
 		// Zoom / Opacity corner badge
-		if st.ShowBadge && st.BadgeText != "" {
-			ui.Box(c).
-				Absolute().
-				Left(8).
-				Top(8).
-				Padding(3, 8).
-				Radius(6).
-				Background(ThemeTokens.SurfaceGlass).
-				Border(1, ThemeTokens.BorderSubtle).
+		ui.Show(func() bool { st.ver.Get(); return st.ShowBadge && st.BadgeText != "" }, func() {
+			ui.Box().
+				Style(s.Position(s.Absolute), s.Left(8), s.Top(8), s.Padding(3, 8), s.Radius(6), s.Background(ThemeTokens.SurfaceGlass), s.BorderWidth(1), s.BorderColor(ThemeTokens.BorderSubtle)).
 				Children(func() {
-					ui.Text(c, st.BadgeText).FontSize(11).FontWeight(600).TextColor(ThemeTokens.TextPrimary)
+					ui.Text(func() string {
+						st.ver.Get()
+						return st.BadgeText
+					}).Style(s.FontSize(11), s.FontWeight(600), s.TextColor(ThemeTokens.TextPrimary))
 				})
-		}
+		})
 
 		// Async OCR loading mini pill at top-right
-		if st.OCRLoading && !st.Spec.Collapsed {
-			ui.Row(c).
-				Absolute().
-				Right(8).
-				Top(8).
-				Padding(3, 8).
-				Radius(6).
-				Background(ThemeTokens.SurfaceGlass).
-				Border(1, ThemeTokens.Accent).
+		ui.Show(func() bool { st.ver.Get(); return st.OCRLoading && !st.Spec.Collapsed }, func() {
+			ui.Row().
+				Style(s.Position(s.Absolute), s.Right(8), s.Top(8), s.Padding(3, 8), s.Radius(6), s.Background(ThemeTokens.SurfaceGlass), s.BorderWidth(1), s.BorderColor(ThemeTokens.Accent)).
 				Children(func() {
-					ui.Text(c, "识别中...").FontSize(10.5).FontWeight(600).TextColor(ThemeTokens.Accent)
+					ui.Text("识别中...").Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(ThemeTokens.Accent))
 				})
-		}
+		})
 
 		// Active OCR mode mini pill at top-right
-		if st.OCRActive && !st.Spec.Collapsed {
-			ui.Row(c).
-				Absolute().
-				Right(8).
-				Top(8).
-				Gap(4).
-				Padding(3, 7).
-				Radius(6).
-				Background(ThemeTokens.SurfaceGlass).
-				Border(1, ThemeTokens.OCRHighlightBorder).
+		ui.Show(func() bool { st.ver.Get(); return st.OCRActive && !st.Spec.Collapsed }, func() {
+			ui.Row().
+				Style(s.Position(s.Absolute), s.Right(8), s.Top(8), s.Gap(4), s.Padding(3, 7), s.Radius(6), s.Background(ThemeTokens.SurfaceGlass), s.BorderWidth(1), s.BorderColor(ThemeTokens.OCRHighlightBorder)).
 				Children(func() {
-					ui.Text(c, "划词 OCR").FontSize(10.5).FontWeight(600).TextColor(ThemeTokens.Accent)
-					if st.OCRSelectedText != "" {
-						ui.ButtonBase(c).
-							Padding(1, 5).
-							Radius(4).
-							Background(ThemeTokens.Accent).
+					ui.Text("划词 OCR").Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(ThemeTokens.Accent))
+					ui.Show(func() bool { st.ver.Get(); return st.OCRSelectedText != "" }, func() {
+						ui.ButtonBase().
+							Style(s.Padding(1, 5), s.Radius(4), s.Background(ThemeTokens.Accent)).
 							OnClick(func() {
-								c.WriteClipboard(st.OCRSelectedText)
-								if actions.OnCopyText != nil {
-									actions.OnCopyText(st.OCRSelectedText)
-								}
-								c.Toast("已复制选中文字")
+								copyOCRText(st.OCRSelectedText, "已复制选中文字")
 							}).
 							Children(func() {
-								ui.Text(c, "复制").FontSize(10).TextColor(ui.RGB(255, 255, 255))
+								ui.Text("复制").Style(s.FontSize(10), s.TextColor(s.RGB(255, 255, 255)))
 							})
-					}
+					})
 				})
-		}
+		})
 	})
 }
 
-func handlePinInput(c *ui.Context, st *PinItemState, actions PinActions, ev ui.InputEvent, w, h float64) bool {
+// handlePinPointer runs the press, drag and release logic of the pin canvas: a
+// double click collapses or restores it, a press in the OCR mode selects text,
+// and otherwise a drag moves the window.
+func handlePinPointer(st *PinItemState, actions PinActions, ev ui.PointerEvent, winSize func() (float32, float32)) {
 	pt := core.LogicalPoint{X: float64(ev.X), Y: float64(ev.Y)}
 
 	switch ev.Kind {
-	case ui.InputPointerDown:
+	case ui.PointerPress:
 		if ev.Button != 0 {
-			return false
+			return
 		}
 		if ev.Clicks >= 2 {
 			st.Spec.Collapsed = !st.Spec.Collapsed
 			syncPinWindowBounds(st)
-			c.Invalidate()
-			return true
+			st.Touch()
+			return
 		}
 		if st.OCRActive && !st.Spec.Collapsed {
 			st.OCRSelecting = true
 			st.OCRDragStart = pt
 			st.OCRDragEnd = pt
-			updatePinOCRSelection(st, actions, core.LogicalSize{W: w, H: h})
-			c.Invalidate()
-			return true
+			w, h := winSize()
+			updatePinOCRSelection(st, actions, core.LogicalSize{W: float64(w), H: float64(h)})
+			st.Touch()
+			return
 		}
 		st.Dragging = true
 		st.DragStartX = pt.X
 		st.DragStartY = pt.Y
-		return true
-
-	case ui.InputPointerMove:
+	case ui.PointerMove:
 		if st.OCRSelecting {
 			st.OCRDragEnd = pt
-			updatePinOCRSelection(st, actions, core.LogicalSize{W: w, H: h})
-			c.Invalidate()
-			return true
+			w, h := winSize()
+			updatePinOCRSelection(st, actions, core.LogicalSize{W: float64(w), H: float64(h)})
+			st.Touch()
+			return
 		}
 		if st.Dragging {
-			dx := pt.X - st.DragStartX
-			dy := pt.Y - st.DragStartY
-			st.Spec.ScreenRect.X += dx
-			st.Spec.ScreenRect.Y += dy
+			st.Spec.ScreenRect.X += pt.X - st.DragStartX
+			st.Spec.ScreenRect.Y += pt.Y - st.DragStartY
 			if st.win != nil && !st.win.IsDestroyed() {
 				b := effectivePinBounds(st)
 				st.win.SetPosition(int(math.Round(b.X)), int(math.Round(b.Y)))
 			}
-			return true
 		}
-
-	case ui.InputPointerUp:
+	case ui.PointerRelease, ui.PointerCancel:
 		st.Dragging = false
 		st.OCRSelecting = false
-		return true
+	}
+}
 
-	case ui.InputZoom:
-		if st.Spec.Collapsed {
-			return false
-		}
-		scale := float64(ev.Scale)
-		if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
-			return false
-		}
-		if math.Abs(scale-1.0) < 1e-4 {
-			return true
-		}
-		factor := clampFloat(scale, 0.50, 2.00)
-		applyCursorCenteredZoom(st, st.Spec.Scale*factor, pt)
-		c.Invalidate()
-		return true
+// handlePinPinch zooms the pin by a trackpad pinch around the fingers.
+func handlePinPinch(st *PinItemState, p ui.Pinch) {
+	if st.Spec.Collapsed {
+		return
+	}
+	scale := float64(p.Scale)
+	if scale <= 0 || math.IsNaN(scale) || math.IsInf(scale, 0) {
+		return
+	}
+	if math.Abs(scale-1.0) < 1e-4 {
+		return
+	}
+	applyCursorCenteredZoom(st, st.Spec.Scale*clampFloat(scale, 0.50, 2.00), core.LogicalPoint{X: float64(p.X), Y: float64(p.Y)})
+}
 
-	case ui.InputScroll:
-		if st.Spec.Collapsed {
-			return false
-		}
-		if ev.Momentum {
-			return true
-		}
-		// Option + Wheel adjusts opacity (10%..100%).
-		if ev.Mods&ui.Alt != 0 {
-			delta := -float64(ev.DY) * 0.004
-			if !ev.Precise {
-				delta = -float64(ev.DY) * 0.00125
-			}
-			st.Spec.Opacity = clampFloat(st.Spec.Opacity+delta, 0.10, 1.0)
-			st.ShowBadge = true
-			st.BadgeText = fmt.Sprintf("透明度 %d%%", int(math.Round(st.Spec.Opacity*100)))
-			schedulePinBadgeHide(st)
-			if st.win != nil && !st.win.IsDestroyed() {
-				st.win.SetOpacity(st.Spec.Opacity)
-			}
-			c.Invalidate()
-			return true
-		}
-
-		if ev.DY == 0 {
-			return true
-		}
-
-		// Stepless continuous cursor-centered zoom (10%..500%) with zero fixed gear snapping.
-		var factor float64
-		if ev.Precise {
-			factor = math.Exp(clampFloat(-float64(ev.DY)*0.003, -0.30, 0.30))
-		} else {
-			factor = math.Exp(clampFloat(-float64(ev.DY)*0.0012, -0.25, 0.25))
-		}
-		applyCursorCenteredZoom(st, st.Spec.Scale*factor, pt)
-		c.Invalidate()
+// handlePinScroll zooms the pin around the pointer with the wheel, and adjusts
+// its opacity (10%..100%) with Option + Wheel.
+func handlePinScroll(st *PinItemState, ev ui.ScrollEvent, pt core.LogicalPoint) bool {
+	if st.Spec.Collapsed {
+		return false
+	}
+	if ev.Momentum {
 		return true
 	}
-	return false
+	if ev.Mods&ui.Alt != 0 {
+		delta := -float64(ev.DY) * 0.004
+		if !ev.Precise {
+			delta = -float64(ev.DY) * 0.00125
+		}
+		st.Spec.Opacity = clampFloat(st.Spec.Opacity+delta, 0.10, 1.0)
+		st.ShowBadge = true
+		st.BadgeText = fmt.Sprintf("透明度 %d%%", int(math.Round(st.Spec.Opacity*100)))
+		schedulePinBadgeHide(st)
+		if st.win != nil && !st.win.IsDestroyed() {
+			st.win.SetOpacity(st.Spec.Opacity)
+		}
+		st.Touch()
+		return true
+	}
+
+	if ev.DY == 0 {
+		return true
+	}
+
+	// Stepless continuous cursor-centered zoom (10%..500%) with zero fixed gear snapping.
+	var factor float64
+	if ev.Precise {
+		factor = math.Exp(clampFloat(-float64(ev.DY)*0.003, -0.30, 0.30))
+	} else {
+		factor = math.Exp(clampFloat(-float64(ev.DY)*0.0012, -0.25, 0.25))
+	}
+	applyCursorCenteredZoom(st, st.Spec.Scale*factor, pt)
+	return true
 }
 
 // applyCursorCenteredZoom scales the pin between 10% and 500% while anchoring cursor point pt.
@@ -568,6 +570,7 @@ func applyCursorCenteredZoom(st *PinItemState, newScale float64, cursorLocal cor
 		st.ShowBadge = true
 		st.BadgeText = fmt.Sprintf("%d%%", int(math.Round(newScale*100)))
 		schedulePinBadgeHide(st)
+		st.Touch()
 		return
 	}
 	oldBounds := effectivePinBounds(st)
@@ -583,6 +586,7 @@ func applyCursorCenteredZoom(st *PinItemState, newScale float64, cursorLocal cor
 	st.BadgeText = fmt.Sprintf("%d%%", int(math.Round(newScale*100)))
 	syncPinWindowBounds(st)
 	schedulePinBadgeHide(st)
+	st.Touch()
 }
 
 func schedulePinBadgeHide(st *PinItemState) {
@@ -597,9 +601,7 @@ func schedulePinBadgeHide(st *PinItemState) {
 				return
 			}
 			st.ShowBadge = false
-			if st.win != nil && !st.win.IsDestroyed() {
-				st.win.Invalidate()
-			}
+			st.Touch()
 		})
 	})
 }
@@ -651,9 +653,9 @@ func drawPinContent(p *ui.Painter, st *PinItemState, r ui.Rect) {
 			inner := ui.Rect{X: 6, Y: 6, W: r.W - 12, H: r.H - 12}
 			p.Fill(inner, ToUIColor(*st.Spec.Color), 8)
 		} else {
-			p.Text(12, 18, "PIN", 12, ThemeTokens.TextPrimary)
+			drawText(p, 12, 18, "PIN", 12, ThemeTokens.TextPrimary)
 		}
-		p.Stroke(r, ThemeTokens.Accent, 12, 1.5)
+		p.Border(r, ThemeTokens.Accent, 1.5, 12)
 		return
 	}
 
@@ -663,11 +665,11 @@ func drawPinContent(p *ui.Painter, st *PinItemState, r ui.Rect) {
 			drawTransformedPinBitmap(p, st, r)
 		} else {
 			p.Fill(r, ThemeTokens.SurfaceCard, 6)
-			p.Text(12, 12, "无图像数据", 12, ThemeTokens.TextMuted)
+			drawText(p, 12, 12, "无图像数据", 12, ThemeTokens.TextMuted)
 		}
 	case core.PinText:
 		p.Fill(r, ThemeTokens.SurfaceElevated, 10)
-		p.Stroke(r, ThemeTokens.BorderBright, 10, 1)
+		p.Border(r, ThemeTokens.BorderBright, 1, 10)
 		p.Clip(r, 10, func() {
 			lines := strings.Split(st.Spec.Text, "\n")
 			y := float32(12)
@@ -675,7 +677,7 @@ func drawPinContent(p *ui.Painter, st *PinItemState, r ui.Rect) {
 				if y > r.H-16 {
 					break
 				}
-				p.Text(12, y, ln, 13, ThemeTokens.TextPrimary)
+				drawText(p, 12, y, ln, 13, ThemeTokens.TextPrimary)
 				y += 19
 			}
 		})
@@ -687,12 +689,12 @@ func drawPinContent(p *ui.Painter, st *PinItemState, r ui.Rect) {
 		p.Fill(r, ThemeTokens.SurfaceElevated, 10)
 		swatch := ui.Rect{X: 8, Y: 8, W: r.W - 16, H: maxFloat32(36, r.H-64)}
 		p.Fill(swatch, ToUIColor(col), 7)
-		p.Stroke(swatch, ThemeTokens.BorderBright, 7, 1)
+		p.Border(swatch, ThemeTokens.BorderBright, 1, 7)
 		infoY := swatch.Y + swatch.H + 8
-		p.Text(12, infoY, col.Hex(), 13, ThemeTokens.TextPrimary)
-		p.Text(12, infoY+18, col.RGBString(), 11, ThemeTokens.TextSecondary)
-		p.Text(12, infoY+33, col.HSLString(), 10.5, ThemeTokens.TextMuted)
-		p.Stroke(r, ThemeTokens.BorderBright, 10, 1)
+		drawText(p, 12, infoY, col.Hex(), 13, ThemeTokens.TextPrimary)
+		drawText(p, 12, infoY+18, col.RGBString(), 11, ThemeTokens.TextSecondary)
+		drawText(p, 12, infoY+33, col.HSLString(), 10.5, ThemeTokens.TextMuted)
+		p.Border(r, ThemeTokens.BorderBright, 1, 10)
 	}
 
 	// Draw in-pin OCR selection highlight rectangles on top of content.
@@ -705,12 +707,12 @@ func drawPinContent(p *ui.Painter, st *PinItemState, r ui.Rect) {
 				H: float32(nb.H) * r.H,
 			}
 			p.Fill(hr, ThemeTokens.OCRHighlight, 2)
-			p.Stroke(hr, ThemeTokens.OCRHighlightBorder, 2, 1)
+			p.Border(hr, ThemeTokens.OCRHighlightBorder, 1, 2)
 		}
 	}
 
 	// Subtle crisp border around pin.
-	p.Stroke(r, ThemeTokens.BorderSubtle, 2, 1)
+	p.Border(r, ThemeTokens.BorderSubtle, 1, 2)
 }
 
 func drawTransformedPinBitmap(p *ui.Painter, st *PinItemState, r ui.Rect) {
@@ -730,18 +732,21 @@ func drawTransformedPinBitmap(p *ui.Painter, st *PinItemState, r ui.Rect) {
 		dstW, dstH = r.H, r.W
 	}
 	dst := ui.Rect{X: cx - dstW/2, Y: cy - dstH/2, W: dstW, H: dstH}
-	p.Transform(ui.Rotation(float32(deg)), cx, cy, func() {
+	p.Transform(ui.Rotation(float32(deg)).Around(cx, cy), func() {
 		p.ImageRegion(st.Bitmap, src, dst, opts)
 	})
 }
 
-func triggerPinOCR(c *ui.Context, st *PinItemState, actions PinActions) {
-	if st.Spec.Collapsed || st.OCRLoading {
+// triggerPinOCR runs the pin's OCR, or leaves its selecting mode when it has a
+// result.
+func triggerPinOCR(st *PinItemState, actions PinActions) {
+	win := st.uiCtx
+	if win == nil || st.Spec.Collapsed || st.OCRLoading {
 		return
 	}
 	if st.OCRResult != nil {
 		st.OCRActive = !st.OCRActive
-		c.Invalidate()
+		st.Touch()
 		return
 	}
 	if actions.OnOCR == nil {
@@ -757,8 +762,8 @@ func triggerPinOCR(c *ui.Context, st *PinItemState, actions PinActions) {
 		}
 		st.OCRLoading = false
 		if err != nil {
-			c.Toast("贴图 OCR 失败: " + err.Error())
-			c.Invalidate()
+			win.Toast("贴图 OCR 失败: " + err.Error())
+			st.Touch()
 			return
 		}
 		st.OCRResult = res
@@ -770,15 +775,15 @@ func triggerPinOCR(c *ui.Context, st *PinItemState, actions PinActions) {
 			}
 			st.OCRSelectedText = res.FullText
 		}
-		c.Invalidate()
+		st.Touch()
 	}
 
 	if mygo.App.IsReady() {
 		st.OCRLoading = true
-		c.Invalidate()
+		st.Touch()
 		go func() {
 			res, err := actions.OnOCR(spec)
-			runOnUI(func() {
+			win.Post(func() {
 				applyResult(res, err)
 			})
 		}()
@@ -823,33 +828,43 @@ func updatePinOCRSelection(st *PinItemState, actions PinActions, size core.Logic
 	st.OCRSelectedText = strings.Join(parts, "\n")
 }
 
-func buildPinContextMenu(c *ui.Context, m *ui.Menu, st *PinItemState, actions PinActions, onClose func()) {
-	if m.Item("复制图像").Chosen() && actions.OnCopyImage != nil {
-		actions.OnCopyImage(st.Spec)
-	}
-	if m.Item("另存为...").Chosen() && actions.OnSaveImage != nil {
-		actions.OnSaveImage(st.Spec)
-	}
+// buildPinContextMenu fills the pin's context menu. It runs each time the menu
+// opens, so the items read the pin's state as it is then, and writes the
+// clipboard through the window's context the view took.
+func buildPinContextMenu(m *ui.Menu, st *PinItemState, actions PinActions, onClose func()) {
+	win := st.uiCtx
+	m.Item("复制图像").OnClick(func() {
+		if actions.OnCopyImage != nil {
+			actions.OnCopyImage(st.Spec)
+		}
+	})
+	m.Item("另存为...").OnClick(func() {
+		if actions.OnSaveImage != nil {
+			actions.OnSaveImage(st.Spec)
+		}
+	})
 	m.Separator()
 
 	ocrLabel := "贴图内划词 OCR"
 	if st.OCRActive {
 		ocrLabel = "退出划词模式"
 	}
-	if m.Item(ocrLabel).Shortcut(ui.Cmd, ui.KeyO).Chosen() {
-		triggerPinOCR(c, st, actions)
-	}
+	m.Item(ocrLabel).Shortcut(ui.Cmd, ui.KeyO).OnClick(func() {
+		triggerPinOCR(st, actions)
+	})
 	if st.OCRActive && st.OCRSelectedText != "" {
-		if m.Item("复制选中文字").Shortcut(ui.Cmd, ui.KeyC).Chosen() {
-			c.WriteClipboard(st.OCRSelectedText)
+		m.Item("复制选中文字").Shortcut(ui.Cmd, ui.KeyC).OnClick(func() {
+			if win != nil {
+				win.WriteClipboard(st.OCRSelectedText)
+			}
 			if actions.OnCopyText != nil {
 				actions.OnCopyText(st.OCRSelectedText)
 			}
-		}
+		})
 	}
 	m.Separator()
 
-	if m.Item("鼠标穿透").Checked(st.Spec.ClickThrough).Chosen() {
+	m.Item("鼠标穿透").Checked(st.Spec.ClickThrough).OnClick(func() {
 		st.Spec.ClickThrough = !st.Spec.ClickThrough
 		if st.win != nil && !st.win.IsDestroyed() {
 			st.win.SetIgnoreMouseEvents(st.Spec.ClickThrough)
@@ -857,44 +872,48 @@ func buildPinContextMenu(c *ui.Context, m *ui.Menu, st *PinItemState, actions Pi
 		if actions.OnStateChange != nil {
 			actions.OnStateChange(st.Spec)
 		}
-	}
-	if m.Item("重置缩放 (100%)").Shortcut(ui.Cmd, ui.Key0).Chosen() {
+	})
+	m.Item("重置缩放 (100%)").Shortcut(ui.Cmd, ui.Key0).OnClick(func() {
 		applyCursorCenteredZoom(st, 1.0, core.LogicalPoint{})
 		st.ShowBadge = false
-		c.Invalidate()
-	}
+		st.Touch()
+	})
 	m.Submenu("旋转与翻转", func(sub *ui.Menu) {
-		if sub.Item("顺时针旋转 90°").Chosen() {
+		sub.Item("顺时针旋转 90°").OnClick(func() {
 			st.Spec.RotationDeg = (st.Spec.RotationDeg + 90) % 360
 			syncPinWindowBounds(st)
-			c.Invalidate()
-		}
-		if sub.Item("逆时针旋转 90°").Chosen() {
+			st.Touch()
+		})
+		sub.Item("逆时针旋转 90°").OnClick(func() {
 			st.Spec.RotationDeg = (st.Spec.RotationDeg + 270) % 360
 			syncPinWindowBounds(st)
-			c.Invalidate()
-		}
+			st.Touch()
+		})
 		sub.Separator()
-		if sub.Item("水平翻转").Checked(st.Spec.FlipH).Chosen() {
+		sub.Item("水平翻转").Checked(st.Spec.FlipH).OnClick(func() {
 			st.Spec.FlipH = !st.Spec.FlipH
-			c.Invalidate()
-		}
-		if sub.Item("垂直翻转").Checked(st.Spec.FlipV).Chosen() {
+			st.Touch()
+		})
+		sub.Item("垂直翻转").Checked(st.Spec.FlipV).OnClick(func() {
 			st.Spec.FlipV = !st.Spec.FlipV
-			c.Invalidate()
-		}
+			st.Touch()
+		})
 	})
-	if m.Item("显示窗口阴影").Checked(st.Spec.HasShadow).Chosen() {
+	m.Item("显示窗口阴影").Checked(st.Spec.HasShadow).OnClick(func() {
 		st.Spec.HasShadow = !st.Spec.HasShadow
 		if st.win != nil && !st.win.IsDestroyed() {
 			st.win.SetHasShadow(st.Spec.HasShadow)
 		}
-	}
-	if m.Item("二次标注").Chosen() && actions.OnReannotate != nil {
-		actions.OnReannotate(st.Spec)
-	}
+	})
+	m.Item("二次标注").OnClick(func() {
+		if actions.OnReannotate != nil {
+			actions.OnReannotate(st.Spec)
+		}
+	})
 	m.Separator()
-	if m.Item("关闭贴图").Danger().Shortcut(ui.Cmd, ui.KeyW).Chosen() && onClose != nil {
-		onClose()
-	}
+	m.Item("关闭贴图").Danger().Shortcut(ui.Cmd, ui.KeyW).OnClick(func() {
+		if onClose != nil {
+			onClose()
+		}
+	})
 }

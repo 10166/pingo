@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -50,6 +51,22 @@ func assertNonEmptyRGBA(t *testing.T, name string, img *image.RGBA) {
 	t.Fatalf("%s: rendered image has fewer than 16 non-empty pixels", name)
 }
 
+// assertCleanGraph fails the test if the view read a signal outside a binding,
+// wrote one while it was made, or made a Watch or an Effect that reads no
+// signal and so never runs again: each is a view that would not follow its state.
+func assertCleanGraph(t *testing.T, tester *ui.Tester) {
+	t.Helper()
+	if u := tester.Untracked(); len(u) > 0 {
+		t.Errorf("untracked reads: %v", u)
+	}
+	if w := tester.OwnedWrites(); len(w) > 0 {
+		t.Errorf("signals written while the view was made: %v", w)
+	}
+	if s := tester.StaticEffects(); len(s) > 0 {
+		t.Errorf("Watch or Effect reading no signal: %v", s)
+	}
+}
+
 func TestRenderOverlayViewCenterAndEdges(t *testing.T) {
 	display := core.DisplayInfo{
 		ID:     1,
@@ -64,9 +81,10 @@ func TestRenderOverlayViewCenterAndEdges(t *testing.T) {
 	}
 	stStage1.HasCursor = true
 	stStage1.Cursor = core.LogicalPoint{X: 300, Y: 240}
-	img1 := ui.Render(func(c *ui.Context) {
+	img1 := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, stStage1)
+		OverlayView(stStage1)
 	}, 960, 600, 1)
 	assertNonEmptyRGBA(t, "OverlayStage1", img1)
 
@@ -97,30 +115,33 @@ func TestRenderOverlayViewCenterAndEdges(t *testing.T) {
 	stCenter.Doc.AddItem(core.AnnotationItem{Tool: core.ToolStepNumber, Points: []core.LogicalPoint{{X: 260, Y: 220}}, Bounds: core.LogicalRect{X: 246, Y: 206, W: 28, H: 28}, StepNum: 1, Style: style})
 	stCenter.Doc.AddItem(core.AnnotationItem{Tool: core.ToolText, Points: []core.LogicalPoint{{X: 300, Y: 210}}, Bounds: core.LogicalRect{X: 300, Y: 210, W: 120, H: 24}, Text: "PinGo 标注", Style: style})
 
-	imgCenter := ui.Render(func(c *ui.Context) {
+	imgCenter := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, stCenter)
+		OverlayView(stCenter)
 	}, 960, 600, 1)
 	assertNonEmptyRGBA(t, "OverlayCenter", imgCenter)
 
 	// 3. Magnifier HUD near bottom-right corner (tests edge auto-flip).
 	stCenter.Cursor = core.LogicalPoint{X: 952, Y: 592}
 	stCenter.RefreshMagnifier()
-	imgEdge := ui.Render(func(c *ui.Context) {
+	imgEdge := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, stCenter)
+		OverlayView(stCenter)
 	}, 960, 600, 1)
 	assertNonEmptyRGBA(t, "OverlayEdgeFlip", imgEdge)
 
 	// 4. Inline IME text editor + OCR result overlay inside OverlayView.
 	stCenter.EditingText = true
-	stCenter.TextDraft = "中文IME测试"
+	stCenter.TextDraft.Set("中文IME测试")
 	stCenter.TextAnchor = core.LogicalPoint{X: 40, Y: 40}
 	stCenter.OCRResult = &core.OCRResult{FullText: "识别测试文本"}
-	stCenter.OCRSelected = "识别测试文本"
-	imgTextAndOCR := ui.Render(func(c *ui.Context) {
+	stCenter.OCRSelected.Set("识别测试文本")
+	imgTextAndOCR := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, stCenter)
+		OverlayView(stCenter)
 	}, 960, 600, 1)
 	assertNonEmptyRGBA(t, "OverlayInlineTextAndOCR", imgTextAndOCR)
 
@@ -150,9 +171,10 @@ func TestOverlayInteractionsViaTester(t *testing.T) {
 	st.HasCursor = true
 	st.Cursor = core.LogicalPoint{X: 150, Y: 150}
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, st)
+		OverlayView(st)
 	}, 900, 600)
 	tester.Frame()
 
@@ -191,6 +213,7 @@ func TestOverlayInteractionsViaTester(t *testing.T) {
 	if !canceled {
 		t.Fatalf("expected Escape to trigger OnCancel")
 	}
+	assertCleanGraph(t, tester)
 	st.ClearSessionData()
 }
 
@@ -226,9 +249,10 @@ func TestToolbarSmartAvoidanceAndRender(t *testing.T) {
 		st.ShowStylePopover = true
 		st.Doc.SetActiveTool(core.ToolArrow)
 
-		img := ui.Render(func(c *ui.Context) {
+		img := ui.Render(func() {
+			c := ui.Current()
 			c.SetTheme(PinGoDarkTheme())
-			ToolbarView(c, st, st.Actions)
+			ToolbarView(st, st.Actions)
 		}, 1200, 800, 1)
 		assertNonEmptyRGBA(t, "Toolbar_"+tc.name, img)
 	}
@@ -250,9 +274,10 @@ func TestRenderPinViewsAndLiveOCR(t *testing.T) {
 	})
 	stImg.ShowBadge = true
 	stImg.BadgeText = "150%"
-	r1 := ui.Render(func(c *ui.Context) {
+	r1 := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		PinView(c, stImg, PinActions{}, nil)
+		PinView(stImg, PinActions{}, nil)
 	}, 240, 160, 1)
 	assertNonEmptyRGBA(t, "PinImage", r1)
 
@@ -274,9 +299,10 @@ func TestRenderPinViewsAndLiveOCR(t *testing.T) {
 	if ocrCalled != 0 {
 		t.Fatalf("OCR must not run automatically before Cmd+O")
 	}
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		PinView(c, stImg, actions, nil)
+		PinView(stImg, actions, nil)
 	}, 240, 160)
 	tester.Frame()
 
@@ -292,22 +318,24 @@ func TestRenderPinViewsAndLiveOCR(t *testing.T) {
 	assertNonEmptyRGBA(t, "PinImageOCR", rOCR)
 
 	// Wheel zoom clamped 10%..500% and Option+wheel opacity clamped 10%..100%.
-	tester.Wheel(120, 80, 0, -300)
+	tester.Wheel(ui.Point{X: 120, Y: 80}, 0, -300, false, 0)
 	if stImg.Spec.Scale < 0.10 || stImg.Spec.Scale > 5.00 {
 		t.Fatalf("pin scale out of bounds: %v", stImg.Spec.Scale)
 	}
 	tester.HoldModifiers(ui.Alt)
-	tester.Wheel(120, 80, 0, 50)
+	tester.Wheel(ui.Point{X: 120, Y: 80}, 0, 50, false, 0)
 	tester.HoldModifiers(0)
 	if stImg.Spec.Opacity < 0.10 || stImg.Spec.Opacity > 1.00 {
 		t.Fatalf("pin opacity out of bounds: %v", stImg.Spec.Opacity)
 	}
+	assertCleanGraph(t, tester)
 
 	// 3. Collapsed pin thumbnail
 	stImg.Spec.Collapsed = true
-	rCollapsed := ui.Render(func(c *ui.Context) {
+	rCollapsed := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		PinView(c, stImg, actions, nil)
+		PinView(stImg, actions, nil)
 	}, 56, 56, 1)
 	assertNonEmptyRGBA(t, "PinCollapsed", rCollapsed)
 	stImg.Release()
@@ -321,9 +349,10 @@ func TestRenderPinViewsAndLiveOCR(t *testing.T) {
 		Scale:       1.0,
 		Opacity:     1.0,
 	})
-	rText := ui.Render(func(c *ui.Context) {
+	rText := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		PinView(c, stText, PinActions{}, nil)
+		PinView(stText, PinActions{}, nil)
 	}, 260, 140, 1)
 	assertNonEmptyRGBA(t, "PinText", rText)
 
@@ -336,9 +365,10 @@ func TestRenderPinViewsAndLiveOCR(t *testing.T) {
 		Scale:       1.0,
 		Opacity:     1.0,
 	})
-	rColor := ui.Render(func(c *ui.Context) {
+	rColor := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		PinView(c, stColor, PinActions{}, nil)
+		PinView(stColor, PinActions{}, nil)
 	}, 210, 130, 1)
 	assertNonEmptyRGBA(t, "PinColor", rColor)
 }
@@ -346,22 +376,22 @@ func TestRenderPinViewsAndLiveOCR(t *testing.T) {
 func TestRenderScrollHUDHistoryPrefsAndToast(t *testing.T) {
 	// 1. ScrollHUDView
 	scrollPrev := makeCheckerNRGBA(180, 260, color.NRGBA{R: 35, G: 50, B: 75, A: 255}, color.NRGBA{R: 90, G: 130, B: 190, A: 255})
-	scrollState := &ScrollHUDState{
-		Viewport:       core.LogicalRect{X: 100, Y: 100, W: 500, H: 400},
-		PreviewBitmap:  ui.NewBitmap(scrollPrev),
-		StitchedWidth:  1000,
-		StitchedHeight: 3420,
-		FrameCount:     12,
-		Warning:        "滚动略快，请放慢速度",
-	}
-	imgScroll := ui.Render(func(c *ui.Context) {
+	scrollState := NewScrollHUDState(ScrollActions{})
+	scrollState.Viewport = core.LogicalRect{X: 100, Y: 100, W: 500, H: 400}
+	scrollState.Preview.Set(ui.NewBitmap(scrollPrev))
+	scrollState.StitchedWidth.Set(1000)
+	scrollState.StitchedHeight.Set(3420)
+	scrollState.FrameCount.Set(12)
+	scrollState.Warning.Set("滚动略快，请放慢速度")
+	imgScroll := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		ScrollHUDView(c, scrollState)
+		ScrollHUDView(scrollState)
 	}, 216, 380, 1)
 	assertNonEmptyRGBA(t, "ScrollHUDView", imgScroll)
 	scrollState.Release()
-	if scrollState.PreviewBitmap != nil {
-		t.Fatal("ScrollHUDState.Release should clear PreviewBitmap")
+	if scrollState.Preview.Peek() != nil {
+		t.Fatal("ScrollHUDState.Release should clear the preview")
 	}
 
 	// Verify right-edge flip for ScrollHUD placement.
@@ -387,14 +417,15 @@ func TestRenderScrollHUDHistoryPrefsAndToast(t *testing.T) {
 	if len(histState.Thumbnails) != 2 {
 		t.Fatalf("expected 2 loaded thumbnails, got %d", len(histState.Thumbnails))
 	}
-	imgHist := ui.Render(func(c *ui.Context) {
+	imgHist := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		HistoryView(c, histState, nil)
+		HistoryView(histState, nil)
 	}, 780, 540, 1)
 	assertNonEmptyRGBA(t, "HistoryView", imgHist)
 
 	histState.ReleaseThumbnails()
-	if len(histState.Thumbnails) != 0 || len(histState.Entries) != 0 {
+	if len(histState.Thumbnails) != 0 || len(histState.Items.Peek()) != 0 {
 		t.Fatal("ReleaseThumbnails must clear all cached thumbnails and entries")
 	}
 
@@ -413,20 +444,22 @@ func TestRenderScrollHUDHistoryPrefsAndToast(t *testing.T) {
 	if len(prefsState.Conflicts) == 0 {
 		t.Fatal("expected hotkey conflict to be detected")
 	}
-	imgPrefs := ui.Render(func(c *ui.Context) {
+	imgPrefs := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		PrefsView(c, prefsState, nil)
+		PrefsView(prefsState, nil)
 	}, 660, 640, 1)
 	assertNonEmptyRGBA(t, "PrefsView", imgPrefs)
 
 	// 4. ToastOverlayView
-	imgToast := ui.Render(func(c *ui.Context) {
+	toastState := NewToastState()
+	toastState.Title.Set("已识别并复制 42 字")
+	toastState.Detail.Set("PinGo 离线 OCR 完成 (84ms)")
+	toastState.Kind.Set("success")
+	imgToast := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		ToastOverlayView(c, &ToastState{
-			Title:  "已识别并复制 42 字",
-			Detail: "PinGo 离线 OCR 完成 (84ms)",
-			Kind:   "success",
-		})
+		ToastOverlayView(toastState)
 	}, 320, 66, 1)
 	assertNonEmptyRGBA(t, "ToastOverlayView", imgToast)
 }
@@ -460,19 +493,20 @@ func TestOverlayIntentsOCRLayoutAndShiftAspectLock(t *testing.T) {
 	})
 	stOCR.Intent = IntentQuickOCR
 
-	testerOCR := ui.NewTester(func(c *ui.Context) {
+	testerOCR := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, stOCR)
+		OverlayView(stOCR)
 	}, 900, 600)
 	testerOCR.Frame()
 
-	testerOCR.Press(100, 100)
-	testerOCR.Move(340, 260)
-	testerOCR.Release(340, 260)
+	testerOCR.Press(ui.Point{X: 100, Y: 100}, 0)
+	testerOCR.MoveTo(ui.Point{X: 340, Y: 260})
+	testerOCR.Release(ui.Point{X: 340, Y: 260})
 	if !ocrTriggered || stOCR.OCRResult == nil {
 		t.Fatalf("expected IntentQuickOCR to auto-trigger OnOCR on selection release")
 	}
-	if stOCR.OCRSelected != "Line one Line two" {
+	if stOCR.OCRSelected.Peek() != "Line one Line two" {
 		t.Fatalf("expected initial smart-merge text, got %q", stOCR.OCRSelected)
 	}
 
@@ -483,16 +517,17 @@ func TestOverlayIntentsOCRLayoutAndShiftAspectLock(t *testing.T) {
 	if stOCR.OCRLayoutMode != core.LayoutPreserveLines {
 		t.Fatalf("expected OCRLayoutMode=LayoutPreserveLines, got %v", stOCR.OCRLayoutMode)
 	}
-	if stOCR.OCRSelected != "Line one\nLine two" {
+	if stOCR.OCRSelected.Peek() != "Line one\nLine two" {
 		t.Fatalf("expected OCRSelected to update on toggle, got %q", stOCR.OCRSelected)
 	}
 	// Click again ("保留换行") to switch back to LayoutSmartMerge.
 	if err := testerOCR.Click("保留换行"); err != nil {
 		t.Fatalf("Click 保留换行 failed: %v", err)
 	}
-	if stOCR.OCRSelected != "Line one Line two" {
+	if stOCR.OCRSelected.Peek() != "Line one Line two" {
 		t.Fatalf("expected OCRSelected to switch back to smart merge, got %q", stOCR.OCRSelected)
 	}
+	assertCleanGraph(t, testerOCR)
 
 	// 2. IntentScroll auto-triggers OnStartScroll on drag release.
 	var scrollRect core.LogicalRect
@@ -502,18 +537,20 @@ func TestOverlayIntentsOCRLayoutAndShiftAspectLock(t *testing.T) {
 		},
 	})
 	stScroll.Intent = IntentScroll
-	testerScroll := ui.NewTester(func(c *ui.Context) {
+	testerScroll := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, stScroll)
+		OverlayView(stScroll)
 	}, 900, 600)
 	testerScroll.Frame()
 
-	testerScroll.Press(80, 90)
-	testerScroll.Move(380, 390)
-	testerScroll.Release(380, 390)
+	testerScroll.Press(ui.Point{X: 80, Y: 90}, 0)
+	testerScroll.MoveTo(ui.Point{X: 380, Y: 390})
+	testerScroll.Release(ui.Point{X: 380, Y: 390})
 	if scrollRect.W != 300 || scrollRect.H != 300 {
 		t.Fatalf("expected IntentScroll to trigger OnStartScroll with 300x300, got %+v", scrollRect)
 	}
+	assertCleanGraph(t, testerScroll)
 
 	// 3. Shift 1:1 aspect-lock for ToolMosaic and ToolBlur.
 	for _, tool := range []core.ToolType{core.ToolMosaic, core.ToolBlur} {
@@ -578,8 +615,8 @@ func TestHeadlessControllersWithoutAppRun(t *testing.T) {
 	sc := NewScrollHUDController(ScrollActions{})
 	sc.Open(core.LogicalRect{X: 10, Y: 10, W: 300, H: 400}, display.Bounds)
 	sc.UpdatePreview(makeCheckerNRGBA(40, 80, color.NRGBA{R: 1, G: 2, B: 3, A: 255}, color.NRGBA{R: 9, G: 9, B: 9, A: 255}), 40, 80, 3, "")
-	if sc.State().FrameCount != 3 {
-		t.Fatalf("expected FrameCount=3, got %d", sc.State().FrameCount)
+	if sc.State().FrameCount.Peek() != 3 {
+		t.Fatalf("expected FrameCount=3, got %d", sc.State().FrameCount.Peek())
 	}
 	sc.Close()
 
@@ -589,11 +626,11 @@ func TestHeadlessControllersWithoutAppRun(t *testing.T) {
 		},
 	})
 	hc.Open()
-	if len(hc.State().Entries) != 1 {
+	if len(hc.State().Items.Peek()) != 1 {
 		t.Fatalf("expected 1 history entry on Open")
 	}
 	hc.Close()
-	if len(hc.State().Entries) != 0 {
+	if len(hc.State().Items.Peek()) != 0 {
 		t.Fatalf("expected entries released on Close")
 	}
 
@@ -627,16 +664,17 @@ func TestOverlayToolbarButtonClicksViaTester(t *testing.T) {
 	st.BackdropImg = makeCheckerNRGBA(2400, 1600, color.NRGBA{R: 30, G: 90, B: 180, A: 255}, color.NRGBA{R: 200, G: 210, B: 230, A: 255})
 	st.Backdrop = ui.NewBitmap(st.BackdropImg)
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, st)
+		OverlayView(st)
 	}, 1200, 800)
 	tester.Frame()
 
 	// Drag across screen (including near top menu-bar y=0..24) to create a selection.
-	tester.Press(120, 10)
-	tester.Move(680, 360)
-	tester.Release(680, 360)
+	tester.Press(ui.Point{X: 120, Y: 10}, 0)
+	tester.MoveTo(ui.Point{X: 680, Y: 360})
+	tester.Release(ui.Point{X: 680, Y: 360})
 	tester.Frame()
 
 	if !st.HasSelection || st.Selection.W < 500 || st.Selection.Y != 10 {
@@ -669,14 +707,16 @@ func TestOverlayToolbarButtonClicksViaTester(t *testing.T) {
 			t.Fatalf("expected %q callback count=1, got %d", tc.label, tc.check())
 		}
 	}
+	assertCleanGraph(t, tester)
 
 	// Verify rendered overlay frame is transparent-safe in Stage 1 (no backdrop yet) and does not paint opaque black.
 	stStage1 := NewOverlayState(display, nil, OverlayActions{})
 	stStage1.HasCursor = true
 	stStage1.Cursor = core.LogicalPoint{X: 300, Y: 300}
-	imgStage1 := ui.Render(func(c *ui.Context) {
+	imgStage1 := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, stStage1)
+		OverlayView(stStage1)
 	}, 1200, 800, 1)
 	// Alpha at (10,10) should be translucent (~56% of 255 = 143), NEVER opaque 255.
 	px := imgStage1.RGBAAt(10, 10)
@@ -711,9 +751,10 @@ func TestOverlayControl2PinOCRPanelAndSnap(t *testing.T) {
 	st.BackdropImg = makeCheckerNRGBA(2400, 1600, color.NRGBA{R: 30, G: 90, B: 180, A: 255}, color.NRGBA{R: 200, G: 210, B: 230, A: 255})
 	st.Backdrop = ui.NewBitmap(st.BackdropImg)
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, st)
+		OverlayView(st)
 	}, 1200, 800)
 	tester.Frame()
 
@@ -736,9 +777,10 @@ func TestOverlayControl2PinOCRPanelAndSnap(t *testing.T) {
 	}
 
 	// Render frozen backdrop with active snap and ensure snapped region is brighter than dimmed background.
-	imgSnap := ui.Render(func(c *ui.Context) {
+	imgSnap := ui.Render(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		OverlayView(c, st)
+		OverlayView(st)
 	}, 1200, 800, 1)
 	snappedPx := imgSnap.RGBAAt(250, 200)
 	dimmedPx := imgSnap.RGBAAt(20, 200)
@@ -749,6 +791,7 @@ func TestOverlayControl2PinOCRPanelAndSnap(t *testing.T) {
 	// 2. Select region and verify Control+2 triggers OnPin!
 	st.Selection = core.LogicalRect{X: 100, Y: 80, W: 400, H: 300}
 	st.HasSelection = true
+	st.Touch()
 	tester.Frame()
 	tester.Key(ui.Ctrl, ui.Key2)
 	if pinCount != 1 {
@@ -767,6 +810,7 @@ func TestOverlayControl2PinOCRPanelAndSnap(t *testing.T) {
 	if st.OCRResult != nil || !st.HasSelection {
 		t.Fatalf("expected Esc to close OCR panel first while keeping selection, res=%v hasSel=%v", st.OCRResult, st.HasSelection)
 	}
+	assertCleanGraph(t, tester)
 
 	// 4. Verify moving from maximized window onto overlapping smaller window/control NEVER locks onto maximized window.
 	stLock := NewOverlayState(core.DisplayInfo{ID: 1, Bounds: core.LogicalRect{W: 2560, H: 1440}, Scale: 2}, nil, OverlayActions{})
@@ -840,9 +884,10 @@ func TestPinWheelAndPinchZoom(t *testing.T) {
 	})
 	defer st.Release()
 
-	tester := ui.NewTester(func(c *ui.Context) {
+	tester := ui.NewTester(func() {
+		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
-		PinView(c, st, PinActions{}, nil)
+		PinView(st, PinActions{}, nil)
 	}, 400, 300)
 	tester.Frame()
 
@@ -851,7 +896,7 @@ func TestPinWheelAndPinchZoom(t *testing.T) {
 	anchorScreenX := st.Spec.ScreenRect.X + cursorX
 	anchorScreenY := st.Spec.ScreenRect.Y + cursorY
 
-	tester.Pinch(float32(cursorX), float32(cursorY), 1.5)
+	tester.Pinch(ui.Point{X: float32(cursorX), Y: float32(cursorY)}, 1.5)
 	if math.Abs(st.Spec.Scale-1.5) > 0.01 {
 		t.Fatalf("expected pinch 1.5x scale, got %.4f", st.Spec.Scale)
 	}
@@ -867,13 +912,13 @@ func TestPinWheelAndPinchZoom(t *testing.T) {
 
 	// 2. Pinch zoom-out and lower/upper clamping (0.10..5.00).
 	for i := 0; i < 12; i++ {
-		tester.Pinch(60, 45, 2.0)
+		tester.Pinch(ui.Point{X: 60, Y: 45}, 2.0)
 	}
 	if math.Abs(st.Spec.Scale-5.0) > 1e-3 {
 		t.Fatalf("expected max scale clamp 5.00, got %.4f", st.Spec.Scale)
 	}
 	for i := 0; i < 20; i++ {
-		tester.Pinch(60, 45, 0.5)
+		tester.Pinch(ui.Point{X: 60, Y: 45}, 0.5)
 	}
 	if math.Abs(st.Spec.Scale-0.10) > 1e-3 {
 		t.Fatalf("expected min scale clamp 0.10, got %.4f", st.Spec.Scale)
@@ -895,34 +940,95 @@ func TestPinWheelAndPinchZoom(t *testing.T) {
 
 	// 4. Stepless micro-scaling assertions (no fixed-gear snapping on pinch or wheel).
 	tester.Key(ui.Cmd, ui.Key0)
-	tester.Pinch(60, 45, 1.017)
+	tester.Pinch(ui.Point{X: 60, Y: 45}, 1.017)
 	if math.Abs(st.Spec.Scale-1.017) > 1e-4 {
 		t.Fatalf("expected stepless micro-pinch 1.017, got %.6f", st.Spec.Scale)
 	}
 	tester.Key(ui.Cmd, ui.Key0)
-	tester.Wheel(60, 45, 0, -4)
+	tester.Wheel(ui.Point{X: 60, Y: 45}, 0, -4, false, 0)
 	wantMicroWheel := math.Exp(4 * 0.0012)
 	if math.Abs(st.Spec.Scale-wantMicroWheel) > 1e-4 || st.Spec.Scale >= 1.015 {
 		t.Fatalf("expected stepless micro-wheel ~%.6f (<1.015), got %.6f", wantMicroWheel, st.Spec.Scale)
 	}
-	tester.Wheel(60, 45, 0, 4)
+	tester.Wheel(ui.Point{X: 60, Y: 45}, 0, 4, false, 0)
 	if math.Abs(st.Spec.Scale-1.0) > 1e-5 {
 		t.Fatalf("expected symmetric opposite wheel delta to return to 1.0, got %.6f", st.Spec.Scale)
 	}
 
 	// 5. Wheel scroll zoom + collapsed ignores wheel/pinch.
 	beforeWheel := st.Spec.Scale
-	tester.Wheel(60, 45, 0, -40)
+	tester.Wheel(ui.Point{X: 60, Y: 45}, 0, -40, false, 0)
 	if st.Spec.Scale <= beforeWheel {
 		t.Fatalf("expected upward wheel scroll to zoom in from %.3f, got %.3f", beforeWheel, st.Spec.Scale)
 	}
 	st.Spec.Collapsed = true
 	collapsedScale := st.Spec.Scale
-	tester.Pinch(28, 28, 1.5)
-	tester.Wheel(28, 28, 0, -40)
+	tester.Pinch(ui.Point{X: 28, Y: 28}, 1.5)
+	tester.Wheel(ui.Point{X: 28, Y: 28}, 0, -40, false, 0)
 	if math.Abs(st.Spec.Scale-collapsedScale) > 1e-4 {
 		t.Fatalf("expected collapsed pin to ignore pinch/wheel zoom, changed %.3f -> %.3f", collapsedScale, st.Spec.Scale)
 	}
+}
+
+// The pin's context menu is filled as it opens, and its items act on the pin.
+func TestPinContextMenuViaTester(t *testing.T) {
+	ocrCalls := 0
+	var copiedText string
+	closed := false
+	st := NewPinItemState(core.PinSpec{
+		ID:          "pin-menu",
+		ContentType: core.PinText,
+		ScreenRect:  core.LogicalRect{W: 260, H: 140},
+		Text:        "menu",
+		Scale:       1,
+		Opacity:     1,
+	})
+	tester := ui.NewTester(func() {
+		c := ui.Current()
+		c.SetTheme(PinGoDarkTheme())
+		PinView(st, PinActions{
+			OnOCR: func(core.PinSpec) (*core.OCRResult, error) {
+				ocrCalls++
+				return &core.OCRResult{FullText: "menu ocr"}, nil
+			},
+			OnCopyText: func(text string) { copiedText = text },
+		}, func() { closed = true })
+	}, 260, 140)
+	tester.Frame()
+	center := ui.Point{X: 130, Y: 70}
+
+	tester.RightClickAt(center)
+	menu := tester.Menu()
+	if !slices.Contains(menu, "贴图内划词 OCR") {
+		t.Fatalf("pin menu lacks the OCR item: %q", menu)
+	}
+	if err := tester.ChooseMenuItem("贴图内划词 OCR"); err != nil {
+		t.Fatalf("choosing the OCR item: %v", err)
+	}
+	if ocrCalls != 1 || !st.OCRActive {
+		t.Fatalf("expected the menu item to run the OCR once and select with it, calls=%d active=%v", ocrCalls, st.OCRActive)
+	}
+
+	// With a selection the menu offers to copy the text, which it writes.
+	st.OCRSelectedText = "copied words"
+	st.Touch()
+	tester.Frame()
+	tester.RightClickAt(center)
+	if err := tester.ChooseMenuItem("复制选中文字"); err != nil {
+		t.Fatalf("choosing the copy item: %v", err)
+	}
+	if copiedText != "copied words" || tester.Clipboard() != "copied words" {
+		t.Fatalf("expected the menu item to copy the selection, action=%q clipboard=%q", copiedText, tester.Clipboard())
+	}
+
+	tester.RightClickAt(center)
+	if err := tester.ChooseMenuItem("关闭贴图"); err != nil {
+		t.Fatalf("choosing the close item: %v", err)
+	}
+	if !closed {
+		t.Fatal("expected the close item to close the pin")
+	}
+	assertCleanGraph(t, tester)
 }
 
 func TestPrefsWindowLightDarkAndUpdates(t *testing.T) {
@@ -965,23 +1071,28 @@ func TestPrefsWindowLightDarkAndUpdates(t *testing.T) {
 		},
 	})
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		PrefsView(c, st, nil)
+	tester := ui.NewTester(func() {
+		PrefsView(st, nil)
 	}, 740, 540)
+
+	// The canvas is sampled below the groups, at the left of the pane: the reset
+	// button at the pane's end moves with the fonts' line heights, as each
+	// platform has its own, and covers the lower right.
+	canvasX, canvasY := 400, 520
 
 	// 1. Light mode default check (canvas pixel at right pane should be bright #f5f5f7).
 	tester.SetDark(false)
 	tester.Frame()
 	lightImg := tester.Image()
 	assertNonEmptyRGBA(t, "PrefsLight", lightImg)
-	lightBg := lightImg.RGBAAt(680, 480)
+	lightBg := lightImg.RGBAAt(canvasX, canvasY)
 
 	// 2. Dark mode adaptive check (canvas pixel at right pane should be dark #1d1d20).
 	tester.SetDark(true)
 	tester.Frame()
 	darkImg := tester.Image()
 	assertNonEmptyRGBA(t, "PrefsDark", darkImg)
-	darkBg := darkImg.RGBAAt(680, 480)
+	darkBg := darkImg.RGBAAt(canvasX, canvasY)
 
 	lightLum := int(lightBg.R) + int(lightBg.G) + int(lightBg.B)
 	darkLum := int(darkBg.R) + int(darkBg.G) + int(darkBg.B)
@@ -1031,6 +1142,7 @@ func TestPrefsWindowLightDarkAndUpdates(t *testing.T) {
 		t.Fatalf("expected CheckUpdates called once with update found, calls=%d info=%+v err=%q", checkCalls, st.UpdateInfo, st.UpdateError)
 	}
 	assertNonEmptyRGBA(t, "PrefsUpdatesWithRelease", tester.Image())
+	assertCleanGraph(t, tester)
 }
 
 func TestExportPrefsVisualCheck(t *testing.T) {
@@ -1064,12 +1176,12 @@ func TestExportPrefsVisualCheck(t *testing.T) {
 		HasUpdate:      true,
 	}
 
-	tester := ui.NewTester(func(c *ui.Context) {
-		PrefsView(c, st, nil)
+	tester := ui.NewTester(func() {
+		PrefsView(st, nil)
 	}, 740, 540)
 
 	dump := func(name string, dark bool, tab string) {
-		st.ActiveTab = tab
+		st.SetTab(tab)
 		tester.SetDark(dark)
 		tester.Frame()
 		f, err := os.Create(filepath.Join(outDir, name+".png"))

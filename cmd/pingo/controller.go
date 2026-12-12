@@ -665,6 +665,7 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 				st := c.overlayCtrl.State()
 				st.Selection = local
 				st.HasSelection = true
+				st.Touch()
 			}
 			_ = c.state.Transition(app.StateOverlayActive)
 		})
@@ -1240,6 +1241,7 @@ func (c *AppController) handlePinReannotate(spec core.PinSpec) {
 		st := c.overlayCtrl.State()
 		st.Selection = sel
 		st.HasSelection = true
+		st.Touch()
 	})
 }
 

@@ -6,21 +6,32 @@ import (
 
 	"github.com/10166/pingo/internal/core"
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
+// historyItem is one history row: its metadata and the decoded thumbnail. A row is
+// made anew whenever its item changes, so a reloaded thumbnail shows.
+type historyItem struct {
+	Entry core.HistoryEntry
+	Thumb *ui.Bitmap
+}
+
 // HistoryState holds ephemeral history grid state while the History window is open.
+// Its signals are written on the UI thread.
 type HistoryState struct {
-	Entries    []core.HistoryEntry
+	// Items holds the rows shown. Its signal wakes readers on every Set.
+	Items      *ui.Signal[[]historyItem]
+	ErrorText  *ui.Signal[string]
 	Thumbnails map[string]*ui.Bitmap
-	Loading    bool
-	ErrorText  string
 	Actions    HistoryActions
 }
 
 // NewHistoryState initializes an empty HistoryState.
 func NewHistoryState(actions HistoryActions) *HistoryState {
 	return &HistoryState{
+		Items:      ui.NewSignalFunc([]historyItem(nil), nil),
+		ErrorText:  ui.NewSignal(""),
 		Thumbnails: make(map[string]*ui.Bitmap),
 		Actions:    actions,
 	}
@@ -38,8 +49,7 @@ func (st *HistoryState) ReleaseThumbnails() {
 		}
 		delete(st.Thumbnails, id)
 	}
-	st.Thumbnails = make(map[string]*ui.Bitmap)
-	st.Entries = nil
+	st.Items.Set(nil)
 }
 
 // Reload loads metadata and decodes lightweight thumbnails on demand.
@@ -48,23 +58,45 @@ func (st *HistoryState) Reload() {
 		return
 	}
 	st.ReleaseThumbnails()
-	st.Loading = true
-	st.ErrorText = ""
 
 	entries, err := st.Actions.List()
-	st.Loading = false
 	if err != nil {
-		st.ErrorText = err.Error()
+		st.ErrorText.Set(err.Error())
 		return
 	}
-	st.Entries = entries
-	if st.Actions.LoadThumbnail != nil {
-		for _, e := range entries {
+	st.ErrorText.Set("")
+	items := make([]historyItem, 0, len(entries))
+	for _, e := range entries {
+		item := historyItem{Entry: e}
+		if st.Actions.LoadThumbnail != nil {
 			if img, err := st.Actions.LoadThumbnail(e.ID); err == nil && img != nil {
-				st.Thumbnails[e.ID] = ui.NewBitmap(img)
+				item.Thumb = ui.NewBitmap(img)
+				st.Thumbnails[e.ID] = item.Thumb
 			}
 		}
+		items = append(items, item)
 	}
+	st.Items.Set(items)
+}
+
+// Delete removes one entry from disk and from the shown rows.
+func (st *HistoryState) Delete(id string) {
+	if st.Actions.Delete != nil {
+		_ = st.Actions.Delete(id)
+	}
+	if bmp := st.Thumbnails[id]; bmp != nil {
+		bmp.ReleasePixels()
+		delete(st.Thumbnails, id)
+	}
+	st.Items.Update(func(items []historyItem) []historyItem {
+		kept := items[:0]
+		for _, item := range items {
+			if item.Entry.ID != id {
+				kept = append(kept, item)
+			}
+		}
+		return kept
+	})
 }
 
 // HistoryWindowController manages the low-memory history grid window.
@@ -93,7 +125,9 @@ func (hc *HistoryWindowController) Open() {
 	win := hc.win
 	hc.mu.Unlock()
 
-	st.Reload()
+	syncWindowState(win, func() {
+		st.Reload()
+	})
 
 	if win == nil || win.IsDestroyed() {
 		if !mygo.App.IsReady() {
@@ -103,9 +137,10 @@ func (hc *HistoryWindowController) Open() {
 			Title:  "PinGo 历史记录",
 			Width:  780,
 			Height: 540,
-			Content: ui.View(func(c *ui.Context) {
+			Content: ui.View(func() {
+				c := ui.Current()
 				c.SetTheme(PinGoDarkTheme())
-				HistoryView(c, st, func() {
+				HistoryView(st, func() {
 					hc.Close()
 				})
 			}),
@@ -124,7 +159,6 @@ func (hc *HistoryWindowController) Open() {
 
 	win.Show()
 	win.Focus()
-	win.Invalidate()
 }
 
 // Close hides the History window and immediately releases all thumbnail bitmaps.
@@ -143,148 +177,112 @@ func (hc *HistoryWindowController) Close() {
 }
 
 // HistoryView renders the low-memory screenshot history grid.
-func HistoryView(c *ui.Context, st *HistoryState, onClose func()) {
+func HistoryView(st *HistoryState, onClose func()) {
 	if st == nil {
 		return
 	}
 
-	c.OnWindowShortcut(0, ui.KeyEscape, func() {
+	ui.Shortcut(0, ui.KeyEscape, func() {
 		if onClose != nil {
 			onClose()
 		}
 	})
 
-	ui.Column(c).
-		Fill().
-		Padding(16).
-		Gap(12).
-		Background(ui.RGB(20, 22, 28)).
+	itemCount := func() int { return len(st.Items.Get()) }
+
+	ui.Column().
+		Style(s.Width(s.Fill), s.Height(s.Fill), s.Padding(16), s.Gap(12), s.Background(s.RGB(20, 22, 28))).
 		Children(func() {
 			// Header
-			ui.Row(c).AlignItems(ui.Center).Justify(ui.SpaceBetween).Children(func() {
-				ui.Column(c).Gap(2).Children(func() {
-					ui.Text(c, "截图历史记录").FontSize(17).FontWeight(700).TextColor(ThemeTokens.TextPrimary)
-					ui.Textf(c, "仅打开面板时按需加载缩略图 · 共 %d 条", len(st.Entries)).
-						FontSize(11.5).
-						TextColor(ThemeTokens.TextMuted)
+			ui.Row().Style(s.Align(s.Center), s.Justify(s.SpaceBetween)).Children(func() {
+				ui.Column().Style(s.Gap(2)).Children(func() {
+					ui.Text("截图历史记录").Style(s.FontSize(17), s.FontWeight(700), s.TextColor(ThemeTokens.TextPrimary))
+					ui.Text(func() string {
+						return fmt.Sprintf("仅打开面板时按需加载缩略图 · 共 %d 条", itemCount())
+					}).Style(s.FontSize(11.5), s.TextColor(ThemeTokens.TextMuted))
 				})
-				ui.Row(c).Gap(8).Children(func() {
-					if ui.Button(c, "刷新").OnClick(func() {
+				ui.Row().Style(s.Gap(8)).Children(func() {
+					ui.Button("刷新").OnClick(func() {
 						st.Reload()
-						c.Invalidate()
-					}).Clicked() {
-					}
-					if ui.Button(c, "清空全部").Disabled(len(st.Entries) == 0).OnClick(func() {
+					})
+					ui.Button("清空全部").Disabled(func() bool { return itemCount() == 0 }).OnClick(func() {
 						if st.Actions.Clear != nil {
 							_ = st.Actions.Clear()
 						}
 						st.ReleaseThumbnails()
-						c.Invalidate()
-					}).Clicked() {
-					}
+					})
 				})
 			})
 
-			if st.ErrorText != "" {
-				ui.Box(c).
-					Padding(8, 12).
-					Radius(8).
-					Background(ui.RGBA(239, 68, 68, 0.16)).
-					Border(1, ThemeTokens.Danger).
+			ui.Show(func() bool { return st.ErrorText.Get() != "" }, func() {
+				ui.Box().
+					Style(s.Padding(8, 12), s.Radius(8), s.Background(s.RGBA(239, 68, 68, 0.16)), s.BorderWidth(1), s.BorderColor(ThemeTokens.Danger)).
 					Children(func() {
-						ui.Text(c, "加载失败: "+st.ErrorText).FontSize(12).TextColor(ThemeTokens.Danger)
+						ui.Textf("加载失败: %s", st.ErrorText).Style(s.FontSize(12), s.TextColor(ThemeTokens.Danger))
 					})
-			}
+			})
 
-			if len(st.Entries) == 0 {
-				ui.Column(c).
-					Grow(1).
-					FillWidth().
-					AlignItems(ui.Center).
-					Justify(ui.Center).
-					Gap(8).
+			ui.Show(func() bool { return itemCount() == 0 }, func() {
+				ui.Column().
+					Style(s.Grow(1), s.Width(s.Fill), s.Align(s.Center), s.Justify(s.Center), s.Gap(8)).
 					Children(func() {
-						ui.Text(c, "暂无历史截图").FontSize(15).FontWeight(600).TextColor(ThemeTokens.TextSecondary)
-						ui.Text(c, "使用快捷键截图或复制后，记录将自动保存于本地缓存").FontSize(12).TextColor(ThemeTokens.TextMuted)
+						ui.Text("暂无历史截图").Style(s.FontSize(15), s.FontWeight(600), s.TextColor(ThemeTokens.TextSecondary))
+						ui.Text("使用快捷键截图或复制后，记录将自动保存于本地缓存").Style(s.FontSize(12), s.TextColor(ThemeTokens.TextMuted))
 					})
-				return
-			}
-
-			ui.Scroll(c).Grow(1).FillWidth().Children(func() {
-				ui.Grid(c).Columns(3).Gap(12).FillWidth().Children(func() {
-					for _, entry := range st.Entries {
-						ent := entry
-						historyCard(c, st, ent)
-					}
+			}, func() {
+				ui.ScrollView().Style(s.Grow(1), s.Width(s.Fill)).Children(func() {
+					ui.Box().Style(s.Columns(s.Repeat(3, s.Fr(1))), s.Gap(12), s.Width(s.Fill)).Children(func() {
+						ui.For(st.Items, func(item historyItem) string { return item.Entry.ID }, func(item historyItem) {
+							historyCard(st, item)
+						})
+					})
 				})
 			})
 		})
 }
 
-func historyCard(c *ui.Context, st *HistoryState, ent core.HistoryEntry) {
-	bmp := st.Thumbnails[ent.ID]
+func historyCard(st *HistoryState, item historyItem) {
+	c := ui.Current()
+	ent := item.Entry
 
-	ui.Column(c).
-		Padding(8).
-		Gap(8).
-		Radius(10).
-		Background(ThemeTokens.SurfaceCard).
-		Border(1, ThemeTokens.BorderSubtle).
+	ui.Column().
+		Style(s.Padding(8), s.Gap(8), s.Radius(10), s.Background(ThemeTokens.SurfaceCard), s.BorderWidth(1), s.BorderColor(ThemeTokens.BorderSubtle)).
 		Children(func() {
-			ui.Box(c).
-				FillWidth().
-				Height(124).
-				Radius(6).
-				Background(ui.RGB(14, 16, 20)).
-				AlignItems(ui.Center).
-				Justify(ui.Center).
+			ui.Box().
+				Style(s.Width(s.Fill), s.Height(124), s.Radius(6), s.Background(s.RGB(14, 16, 20)), s.Align(s.Center), s.Justify(s.Center)).
 				Children(func() {
-					if bmp != nil {
-						ui.Image(c, bmp).FillWidth().FillHeight().Fit(ui.Contain)
+					if item.Thumb != nil {
+						ui.Image(item.Thumb).Fit(ui.Contain).Style(s.Width(s.Fill), s.Height(s.Fill))
 					} else {
-						ui.Text(c, "无缩略图").FontSize(11).TextColor(ThemeTokens.TextMuted)
+						ui.Text("无缩略图").Style(s.FontSize(11), s.TextColor(ThemeTokens.TextMuted))
 					}
 				})
 
-			ui.Column(c).Gap(2).Children(func() {
+			ui.Column().Style(s.Gap(2)).Children(func() {
 				title := ent.AppName
 				if title == "" {
 					title = "屏幕截图"
 				}
-				ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(ThemeTokens.TextPrimary).SingleLine()
+				ui.Text(title).Style(s.FontSize(12.5), s.FontWeight(600), s.TextColor(ThemeTokens.TextPrimary), s.SingleLine(true))
 				meta := fmt.Sprintf("%d×%d · %s", ent.Width, ent.Height, ent.CreatedAt.Format("01-02 15:04"))
-				ui.Text(c, meta).FontSize(10.5).TextColor(ThemeTokens.TextMuted).SingleLine()
+				ui.Text(meta).Style(s.FontSize(10.5), s.TextColor(ThemeTokens.TextMuted), s.SingleLine(true))
 			})
 
-			ui.Row(c).Gap(6).FillWidth().Children(func() {
-				toolbarActionPill(c, "复制", "复制原图到剪贴板", true, func() {
+			ui.Row().Style(s.Gap(6), s.Width(s.Fill)).Children(func() {
+				toolbarActionPill("复制", "复制原图到剪贴板", alwaysActive, func() {
 					if st.Actions.OnCopyEntry != nil {
 						st.Actions.OnCopyEntry(ent.ID)
 					}
 					c.Toast("已复制历史截图")
 				})
-				toolbarActionPill(c, "贴图", "重新钉在屏幕上", false, func() {
+				toolbarActionPill("贴图", "重新钉在屏幕上", nil, func() {
 					if st.Actions.OnPinEntry != nil {
 						st.Actions.OnPinEntry(ent.ID)
 					}
 				})
-				ui.Box(c).Grow(1)
-				toolbarActionPill(c, "删除", "删除记录", false, func() {
-					if st.Actions.Delete != nil {
-						_ = st.Actions.Delete(ent.ID)
-					}
-					if b, ok := st.Thumbnails[ent.ID]; ok && b != nil {
-						b.ReleasePixels()
-					}
-					delete(st.Thumbnails, ent.ID)
-					filtered := st.Entries[:0]
-					for _, item := range st.Entries {
-						if item.ID != ent.ID {
-							filtered = append(filtered, item)
-						}
-					}
-					st.Entries = filtered
-					c.Invalidate()
+				ui.Box().Style(s.Grow(1))
+				toolbarActionPill("删除", "删除记录", nil, func() {
+					st.Delete(ent.ID)
 				})
 			})
 		})

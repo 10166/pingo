@@ -4,60 +4,61 @@ import (
 	"image/color"
 
 	"github.com/10166/pingo/internal/core"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
 // ThemeTokens holds PinGo's native dark glassmorphic macOS visual tokens.
 var ThemeTokens = struct {
-	BackdropMask       ui.Color
-	SurfaceGlass       ui.Color
-	SurfaceElevated    ui.Color
-	SurfaceCard        ui.Color
-	SurfaceHover       ui.Color
-	SurfaceActive      ui.Color
-	BorderSubtle       ui.Color
-	BorderBright       ui.Color
-	Accent             ui.Color
-	AccentSoft         ui.Color
-	SnapBorder         ui.Color
-	SnapFill           ui.Color
-	SelectionBorder    ui.Color
-	HandleFill         ui.Color
-	HandleStroke       ui.Color
-	TextPrimary        ui.Color
-	TextSecondary      ui.Color
-	TextMuted          ui.Color
-	Success            ui.Color
-	Warning            ui.Color
-	Danger             ui.Color
-	OCRHighlight       ui.Color
-	OCRHighlightBorder ui.Color
-	ShadowColor        ui.Color
+	BackdropMask       s.Color
+	SurfaceGlass       s.Color
+	SurfaceElevated    s.Color
+	SurfaceCard        s.Color
+	SurfaceHover       s.Color
+	SurfaceActive      s.Color
+	BorderSubtle       s.Color
+	BorderBright       s.Color
+	Accent             s.Color
+	AccentSoft         s.Color
+	SnapBorder         s.Color
+	SnapFill           s.Color
+	SelectionBorder    s.Color
+	HandleFill         s.Color
+	HandleStroke       s.Color
+	TextPrimary        s.Color
+	TextSecondary      s.Color
+	TextMuted          s.Color
+	Success            s.Color
+	Warning            s.Color
+	Danger             s.Color
+	OCRHighlight       s.Color
+	OCRHighlightBorder s.Color
+	ShadowColor        s.Color
 }{
-	BackdropMask:       ui.RGBA(8, 10, 14, 0.56),
-	SurfaceGlass:       ui.RGBA(24, 26, 32, 0.90),
-	SurfaceElevated:    ui.RGBA(34, 37, 46, 0.96),
-	SurfaceCard:        ui.RGBA(42, 46, 58, 0.88),
-	SurfaceHover:       ui.RGBA(255, 255, 255, 0.11),
-	SurfaceActive:      ui.RGBA(59, 130, 246, 0.28),
-	BorderSubtle:       ui.RGBA(255, 255, 255, 0.14),
-	BorderBright:       ui.RGBA(255, 255, 255, 0.28),
-	Accent:             ui.RGB(59, 130, 246),
-	AccentSoft:         ui.RGBA(59, 130, 246, 0.22),
-	SnapBorder:         ui.RGB(56, 189, 248),
-	SnapFill:           ui.RGBA(56, 189, 248, 0.08),
-	SelectionBorder:    ui.RGB(96, 165, 250),
-	HandleFill:         ui.RGB(255, 255, 255),
-	HandleStroke:       ui.RGB(37, 99, 235),
-	TextPrimary:        ui.RGB(244, 246, 250),
-	TextSecondary:      ui.RGB(184, 192, 206),
-	TextMuted:          ui.RGB(130, 140, 158),
-	Success:            ui.RGB(34, 197, 94),
-	Warning:            ui.RGB(245, 158, 11),
-	Danger:             ui.RGB(239, 68, 68),
-	OCRHighlight:       ui.RGBA(59, 130, 246, 0.32),
-	OCRHighlightBorder: ui.RGBA(96, 165, 250, 0.85),
-	ShadowColor:        ui.RGBA(0, 0, 0, 0.45),
+	BackdropMask:       s.RGBA(8, 10, 14, 0.56),
+	SurfaceGlass:       s.RGBA(24, 26, 32, 0.90),
+	SurfaceElevated:    s.RGBA(34, 37, 46, 0.96),
+	SurfaceCard:        s.RGBA(42, 46, 58, 0.88),
+	SurfaceHover:       s.RGBA(255, 255, 255, 0.11),
+	SurfaceActive:      s.RGBA(59, 130, 246, 0.28),
+	BorderSubtle:       s.RGBA(255, 255, 255, 0.14),
+	BorderBright:       s.RGBA(255, 255, 255, 0.28),
+	Accent:             s.RGB(59, 130, 246),
+	AccentSoft:         s.RGBA(59, 130, 246, 0.22),
+	SnapBorder:         s.RGB(56, 189, 248),
+	SnapFill:           s.RGBA(56, 189, 248, 0.08),
+	SelectionBorder:    s.RGB(96, 165, 250),
+	HandleFill:         s.RGB(255, 255, 255),
+	HandleStroke:       s.RGB(37, 99, 235),
+	TextPrimary:        s.RGB(244, 246, 250),
+	TextSecondary:      s.RGB(184, 192, 206),
+	TextMuted:          s.RGB(130, 140, 158),
+	Success:            s.RGB(34, 197, 94),
+	Warning:            s.RGB(245, 158, 11),
+	Danger:             s.RGB(239, 68, 68),
+	OCRHighlight:       s.RGBA(59, 130, 246, 0.32),
+	OCRHighlightBorder: s.RGBA(96, 165, 250, 0.85),
+	ShadowColor:        s.RGBA(0, 0, 0, 0.45),
 }
 
 // AnnotationColorPalette defines preset annotation swatch colors.
@@ -110,8 +111,8 @@ func DefaultAnnotationStyle() core.AnnotationStyle {
 }
 
 // ToUIColor converts core.ColorRGBA to ui.Color.
-func ToUIColor(c core.ColorRGBA) ui.Color {
-	return ui.RGBA(c.R, c.G, c.B, float32(c.A)/255.0)
+func ToUIColor(c core.ColorRGBA) s.Color {
+	return s.RGBA(c.R, c.G, c.B, float32(c.A)/255.0)
 }
 
 // ToStdColor converts core.ColorRGBA to image/color.NRGBA.
@@ -130,19 +131,25 @@ func PinGoDarkTheme() *ui.Theme {
 func DrawGlassPanel(p *ui.Painter, r ui.Rect, radius float32) {
 	p.Shadow(r, radius, 0, 8, 20, 0, ThemeTokens.ShadowColor)
 	p.Fill(r, ThemeTokens.SurfaceGlass, radius)
-	p.Stroke(r, ThemeTokens.BorderSubtle, radius, 1)
+	p.Border(r, ThemeTokens.BorderSubtle, 1, radius)
+}
+
+// drawText paints one unwrapped line of text with its top-left corner at (x, y).
+func drawText(p *ui.Painter, x, y float32, text string, size float32, col s.Color) {
+	p.Text(p.ShapeText(text, s.FontSize(size), 0), x, y, col)
 }
 
 // DrawPillBadge paints a compact floating pill label and returns its bounds.
-func DrawPillBadge(p *ui.Painter, x, y float32, text string, bg, fg ui.Color) ui.Rect {
-	w := float32(len([]rune(text)))*7.2 + 16
+func DrawPillBadge(p *ui.Painter, x, y float32, text string, bg, fg s.Color) ui.Rect {
+	label := p.ShapeText(text, s.FontSize(11.5), 0)
+	w := label.Width + 16
 	if w < 44 {
 		w = 44
 	}
 	h := float32(22)
 	r := ui.Rect{X: x, Y: y, W: w, H: h}
 	p.Fill(r, bg, 6)
-	p.Stroke(r, ThemeTokens.BorderSubtle, 6, 1)
-	p.Text(x+8, y+4, text, 11.5, fg)
+	p.Border(r, ThemeTokens.BorderSubtle, 1, 6)
+	p.Text(label, x+8, y+(h-label.Height)/2, fg)
 	return r
 }
