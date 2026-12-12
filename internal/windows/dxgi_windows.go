@@ -125,35 +125,72 @@ func (g *gpuReader) read(ctx context.Context, m monitor) ([]byte, error) {
 	}
 	defer texture.release()
 	var desc struct{ width, height, mips, array, format, count, quality, usage, bind, cpu, misc uint32 }
-	// ID3D11Texture2D::GetDesc and CopyResource return void.
+	// ID3D11Texture2D::GetDesc and CopySubresourceRegion return void.
 	syscall.SyscallN(texture.vt[10], uintptr(unsafe.Pointer(texture)), uintptr(unsafe.Pointer(&desc)))
 	if int(desc.width) != m.pixels.Dx() || int(desc.height) != m.pixels.Dy() || (desc.format != 10 && desc.format != 87) {
 		return nil, fmt.Errorf("unexpected desktop texture %+v %v", desc, m.pixels)
 	}
 	desc.usage, desc.bind, desc.cpu, desc.misc = 3, 0, 0x20000, 0
-	stage, err := g.device.get(5, uintptr(unsafe.Pointer(&desc)), 0)
-	if err != nil {
-		return nil, err
+	// A 4K FP16 staging texture leaves ~63 MiB in the driver's cache.
+	// Queue the next 64 rows before mapping this one. Both textures
+	// reference the same acquired desktop frame, even during animation.
+	height := desc.height
+	desc.height = min(height, 64)
+	var stages [2]*object
+	for i := range stages {
+		stages[i], err = g.device.get(5, uintptr(unsafe.Pointer(&desc)), 0)
+		if err != nil {
+			return nil, err
+		}
+		defer stages[i].release()
 	}
-	defer stage.release()
 	im := g.immediate
-	syscall.SyscallN(im.vt[47], uintptr(unsafe.Pointer(im)), uintptr(unsafe.Pointer(stage)), uintptr(unsafe.Pointer(texture)))
-	var mapped struct {
-		data          *byte
-		stride, depth uint32
+	w := int(desc.width)
+	pix := make([]byte, w*int(height)*4)
+	if desc.format == 10 {
+		white, err := whiteLevel(g.name)
+		if err != nil {
+			return nil, err
+		}
+		if g.white != white {
+			g.lut = srgbTable(white)
+			g.white = white
+		}
 	}
-	if err := im.call(14, uintptr(unsafe.Pointer(stage)), 0, 1, 0, uintptr(unsafe.Pointer(&mapped))); err != nil {
-		return nil, err
+	copyRows := func(stage *object, y uint32) {
+		box := [6]uint32{0, y, 0, desc.width, min(height, y+desc.height), 1}
+		syscall.SyscallN(im.vt[46], uintptr(unsafe.Pointer(im)), uintptr(unsafe.Pointer(stage)), 0, 0, 0, 0, uintptr(unsafe.Pointer(texture)), 0, uintptr(unsafe.Pointer(&box)))
 	}
-	defer syscall.SyscallN(im.vt[15], uintptr(unsafe.Pointer(im)), uintptr(unsafe.Pointer(stage)), 0)
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	copyRows(stages[0], 0)
+	for y := uint32(0); y < height; y += desc.height {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		end := min(height, y+desc.height)
+		i := (y / desc.height) % 2
+		stage := stages[i]
+		if end < height {
+			copyRows(stages[1-i], end)
+		}
+		var mapped struct {
+			data          *byte
+			stride, depth uint32
+		}
+		if err := im.call(14, uintptr(unsafe.Pointer(stage)), 0, 1, 0, uintptr(unsafe.Pointer(&mapped))); err != nil {
+			return nil, err
+		}
+		dst := pix[int(y)*w*4 : int(end)*w*4]
+		if desc.format == 10 && mapped.stride >= desc.width*8 {
+			g.copyHDR(dst, mapped.data, int(mapped.stride), w, int(end-y))
+		} else if desc.format == 87 && mapped.stride == desc.width*4 {
+			convertDesktop(dst, mapped.data, len(dst)/4, true)
+		} else {
+			err = errors.New("padded GPU rows")
+		}
+		syscall.SyscallN(im.vt[15], uintptr(unsafe.Pointer(im)), uintptr(unsafe.Pointer(stage)), 0)
+		if err != nil {
+			return nil, err
+		}
 	}
-	if desc.format == 10 && mapped.stride >= desc.width*8 {
-		return g.copyHDR(mapped.data, int(mapped.stride), int(desc.width), int(desc.height))
-	}
-	if mapped.stride != desc.width*4 || desc.format != 87 {
-		return nil, errors.New("padded GPU rows")
-	}
-	return copyDesktop(mapped.data, m.pixels.Dx()*m.pixels.Dy(), true), nil
+	return pix, nil
 }

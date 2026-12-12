@@ -78,17 +78,8 @@ func srgbTable(white uint32) *[65536]byte {
 	return lut
 }
 
-func (g *gpuReader) copyHDR(data *byte, stride, w, h int) ([]byte, error) {
-	white, err := whiteLevel(g.name)
-	if err != nil {
-		return nil, err
-	}
-	if g.white != white {
-		g.lut = srgbTable(white)
-		g.white = white
-	}
+func (g *gpuReader) copyHDR(pix []byte, data *byte, stride, w, h int) {
 	lut := g.lut
-	pix := make([]byte, w*h*4)
 	src := unsafe.Slice((*uint16)(unsafe.Pointer(data)), stride/2*h)
 	var wg sync.WaitGroup
 	for k := range 8 {
@@ -104,5 +95,4 @@ func (g *gpuReader) copyHDR(data *byte, stride, w, h int) ([]byte, error) {
 		})
 	}
 	wg.Wait()
-	return pix, nil
 }

@@ -994,9 +994,6 @@ func (c *AppController) scheduleReclaimLocked() {
 		if !recycled {
 			return
 		}
-		if idle, ok := c.platform.Capturer.(interface{ ReleaseIdle() }); ok {
-			idle.ReleaseIdle()
-		}
 		// Allow the last UI frame and driver cleanup to finish before GC.
 		time.AfterFunc(450*time.Millisecond, debug.FreeOSMemory)
 	})

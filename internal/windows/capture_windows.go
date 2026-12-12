@@ -61,6 +61,11 @@ func (d *desktop) capture(ctx context.Context, id core.DisplayID, region *core.L
 			d.gpuMu.Lock()
 			if !d.closed && ctx.Err() == nil {
 				pix, _ = d.gpu.read(ctx, m)
+				// ID3D11Device::GetDeviceRemovedReason. Rebuild after a driver
+				// reset, while leaving unsupported outputs on the GDI path.
+				if pix == nil && d.gpu.device != nil && d.gpu.device.call(39) != nil {
+					d.gpu.close()
+				}
 			}
 			d.gpuMu.Unlock()
 		}
@@ -121,6 +126,11 @@ func readPixels(r image.Rectangle, rgba bool) ([]byte, error) {
 }
 func copyDesktop(data *byte, n int, rgba bool) []byte {
 	pix := make([]byte, n*4)
+	convertDesktop(pix, data, n, rgba)
+	return pix
+}
+
+func convertDesktop(pix []byte, data *byte, n int, rgba bool) {
 	src := unsafe.Slice((*uint32)(unsafe.Pointer(data)), n)
 	dst := unsafe.Slice((*uint32)(unsafe.Pointer(&pix[0])), n)
 	// Disjoint stripes, joined before deselecting the DIB.
@@ -146,5 +156,4 @@ func copyDesktop(data *byte, n int, rgba bool) []byte {
 		}
 	}
 	wg.Wait()
-	return pix
 }

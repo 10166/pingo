@@ -81,16 +81,6 @@ func (d *desktop) Displays() []core.DisplayInfo {
 	return out
 }
 
-// ReleaseIdle drops D3D's staging allocations after a capture burst.
-func (d *desktop) ReleaseIdle() {
-	d.gpuMu.Lock()
-	d.gpu.close()
-	if !d.closed {
-		_ = d.gpu.init()
-	}
-	d.gpuMu.Unlock()
-}
-
 func (d *desktop) Close() error {
 	d.gpuMu.Lock()
 	d.closed = true
