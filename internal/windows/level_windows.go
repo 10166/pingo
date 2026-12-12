@@ -46,3 +46,8 @@ func (d *desktop) SetOverlayFrame(h uintptr, r core.LogicalRect) error {
 	}
 	return fmt.Errorf("no monitor for overlay")
 }
+
+// ResizePinPixels preserves the exact bitmap dimensions between integer DIPs.
+func ResizePinPixels(h uintptr, width, height int) error {
+	return position(h, 0, 0, uintptr(width), uintptr(height), noMove|noZOrder|noActivate)
+}

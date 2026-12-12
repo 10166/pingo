@@ -172,12 +172,14 @@ func (pm *PinManager) CreatePin(spec core.PinSpec) (*PinItemState, error) {
 
 	bounds := effectivePinBounds(st)
 	win := mygo.NewWindow(mygo.WindowOptions{
-		Title:             "PinGo Pin " + spec.ID,
-		X:                 int(math.Round(bounds.X)),
-		Y:                 int(math.Round(bounds.Y)),
-		Width:             max(1, int(math.Round(bounds.W))),
-		Height:            max(1, int(math.Round(bounds.H))),
-		Frameless:         true,
+		Title:     "PinGo Pin " + spec.ID,
+		X:         int(math.Round(bounds.X)),
+		Y:         int(math.Round(bounds.Y)),
+		Width:     max(1, int(math.Round(bounds.W))),
+		Height:    max(1, int(math.Round(bounds.H))),
+		Frameless: true,
+		// A Windows sizing frame takes space from the bitmap even when frameless.
+		DisableResize:     isWindows,
 		Transparent:       true,
 		Panel:             true,
 		Hidden:            hidden,
@@ -203,6 +205,7 @@ func (pm *PinManager) CreatePin(spec core.PinSpec) (*PinItemState, error) {
 	})
 
 	st.win = win
+	alignPinPixels(st)
 	if !hidden {
 		win.ShowInactive()
 	}
@@ -497,6 +500,7 @@ func handlePinPointer(st *PinItemState, actions PinActions, ev ui.PointerEvent, 
 			if st.win != nil && !st.win.IsDestroyed() {
 				b := effectivePinBounds(st)
 				st.win.SetPosition(int(math.Round(b.X)), int(math.Round(b.Y)))
+				alignPinPixels(st)
 			}
 		}
 	case ui.PointerRelease, ui.PointerCancel:
@@ -618,6 +622,7 @@ func syncPinWindowBounds(st *PinItemState) {
 		Width:  max(1, int(math.Round(b.W))),
 		Height: max(1, int(math.Round(b.H))),
 	})
+	alignPinPixels(st)
 }
 
 func effectivePinBounds(st *PinItemState) core.LogicalRect {

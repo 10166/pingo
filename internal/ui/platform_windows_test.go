@@ -4,6 +4,9 @@ package ui
 
 import (
 	"context"
+	"image"
+	"image/color"
+	"math"
 	"os"
 	"testing"
 	"time"
@@ -114,5 +117,63 @@ func TestLiveWindowsPlatform(t *testing.T) {
 	w.SetContentProtection(true)
 	if marker() {
 		t.Fatal("protected patch leaked into capture")
+	}
+}
+
+func TestLiveWindowsPinPixels(t *testing.T) {
+	if os.Getenv("PINGO_WINDOWS_LIVE") != "1" {
+		t.Skip("requires Windows desktop")
+	}
+	p, err := windows.NewPlatform()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Capturer.Close()
+	screen := mygo.Screen.PrimaryDisplay()
+	scale := screen.ScaleFactor
+	pm := NewPinManager(PinActions{})
+	for _, width := range []int{360, 361, 362, 363} {
+		height := width - 120
+		img := image.NewNRGBA(image.Rect(0, 0, width, height))
+		for y := range height {
+			for x := range width {
+				v := byte((x + y) % 2 * 255)
+				img.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+			}
+		}
+		r := core.LogicalRect{X: 120, Y: 120, W: float64(width) / scale, H: float64(height) / scale}
+		var st *PinItemState
+		mygo.RunOnMain(func() {
+			st, err = pm.CreatePin(core.PinSpec{ID: "pixel-test", ContentType: core.PinImage, ScreenRect: r, Image: img, Scale: 1, Opacity: 1, HasShadow: true})
+			if err == nil {
+				st.win.SetContentProtection(false)
+			}
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(350 * time.Millisecond)
+		t.Logf("input %dx%d, scale %v, window %+v, client %+v", width, height, scale, st.win.Bounds(), st.win.ContentBounds())
+		f, err := p.Capturer.CaptureRect(context.Background(), core.DisplayID(screen.ID), r)
+		mygo.RunOnMain(pm.CloseAll)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wrong, blur := 0, 0
+		for y := 8; y < height-8; y++ {
+			for x := 8; x < width-8; x++ {
+				v := f.Pixels[y*f.BytesPerRow+x*4]
+				if math.Abs(float64(v)-float64(img.NRGBAAt(x, y).R)) > 3 {
+					wrong++
+				}
+				if v > 4 && v < 251 {
+					blur++
+				}
+			}
+		}
+		f.Release()
+		if wrong > 0 {
+			t.Errorf("%d incorrect pixels, %d blurred", wrong, blur)
+		}
 	}
 }
