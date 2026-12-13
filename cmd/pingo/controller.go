@@ -27,6 +27,7 @@ import (
 	"github.com/10166/pingo/internal/stitch"
 	"github.com/10166/pingo/internal/ui"
 	"github.com/egoist/mygo"
+	native "github.com/egoist/mygo/ui"
 )
 
 //go:embed tray_template.png
@@ -138,7 +139,21 @@ func NewAppController(
 		updater:    app.NewUpdateChecker(appVersion),
 	}
 
+	// One signal serves all windows, including pins opened during startup.
+	var preparingOCR *native.Signal[bool]
+	if worker, ok := plat.OCR.(interface{ WarmupDone() <-chan struct{} }); ok {
+		if done := worker.WarmupDone(); done != nil {
+			preparingOCR = native.NewSignal(true)
+			mygo.App.WhenReady(func() {
+				go func() {
+					<-done
+					mygo.RunOnMain(func() { preparingOCR.Set(false) })
+				}()
+			})
+		}
+	}
 	overlayActions := ui.OverlayActions{
+		PreparingOCR:      preparingOCR,
 		OnCopy:            ctrl.handleOverlayCopy,
 		OnSave:            ctrl.handleOverlaySave,
 		OnPin:             ctrl.handleOverlayPin,
@@ -159,12 +174,20 @@ func NewAppController(
 	ctrl.overlayCtrl.SetAnnotationDoc(ctrl.docAdapter)
 
 	pinActions := ui.PinActions{
+		PreparingOCR: preparingOCR,
 		OnCopyImage:  ctrl.handlePinCopyImage,
 		OnSaveImage:  ctrl.handlePinSaveImage,
 		OnOCR:        ctrl.handlePinOCR,
 		OnSelectText: ctrl.handlePinSelectText,
 		OnCopyText:   ctrl.handleCopyText,
 		OnReannotate: ctrl.handlePinReannotate,
+		OnClosed: func(string) {
+			if runtime.GOOS == "darwin" {
+				ctrl.mu.Lock()
+				ctrl.scheduleReclaimLocked()
+				ctrl.mu.Unlock()
+			}
+		},
 	}
 	ctrl.pinMgr = ui.NewPinManager(pinActions)
 
@@ -237,8 +260,7 @@ func NewAppController(
 	return ctrl
 }
 
-// Start initializes capture warmup, pre-warms the 1x1 overlay shell,
-// builds the menu bar tray, and registers global shortcuts.
+// Start warms display metadata and sets up the menu bar and global shortcuts.
 func (c *AppController) Start() {
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -246,17 +268,6 @@ func (c *AppController) Start() {
 		if err := c.platform.Capturer.Warmup(ctx); err != nil {
 			log.Printf("pingo: capture warmup note: %v", err)
 		}
-	}()
-	go func() {
-		if runtime.GOOS == "windows" {
-			return
-		}
-		// Silently pre-warm Apple Vision E5RT neural bundle cache in the background on startup
-		// so the first user OCR click completes in <500ms instead of paying one-time E5RT compile.
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-		defer cancel()
-		tiny := image.NewNRGBA(image.Rect(0, 0, 32, 32))
-		_, _ = c.platform.OCR.Recognize(ctx, tiny)
 	}()
 
 	mygo.Screen.OnDisplaysChanged(func() {
@@ -267,9 +278,10 @@ func (c *AppController) Start() {
 		}()
 	})
 
-	primary := c.primaryLogicalDisplay()
-	c.overlayCtrl.Prewarm(primary)
+	// macOS creates its renderer on the first capture. Even a hidden 1x1
+	// window initializes Metal and retains its own rendering resources.
 	if runtime.GOOS == "windows" {
+		c.overlayCtrl.Prewarm(c.primaryLogicalDisplay())
 		time.AfterFunc(2*time.Second, debug.FreeOSMemory)
 	}
 
@@ -371,9 +383,6 @@ func (c *AppController) setupAppMenu() {
 // Shutdown releases all active windows, global shortcuts, and capture resources.
 func (c *AppController) Shutdown() {
 	c.mu.Lock()
-	if c.reclaim != nil {
-		c.reclaim.Stop()
-	}
 	c.stopFrameLocked()
 	uc := c.updateCancel
 	c.updateCancel = nil
@@ -388,6 +397,10 @@ func (c *AppController) Shutdown() {
 	c.cancelScrollCapture()
 	mygo.GlobalShortcut.UnregisterAll()
 	c.pinMgr.CloseAll()
+	// Closing the last pin or canceling a scroll can schedule reclamation.
+	c.mu.Lock()
+	c.stopReclaimLocked()
+	c.mu.Unlock()
 	c.overlayCtrl.Dismiss()
 	c.state.ForceResetToIdle()
 	_ = c.platform.Capturer.Close()
@@ -596,9 +609,7 @@ func (c *AppController) bindScrollEscape() {
 	c.scrollEscape = true
 }
 
-// BeginCapture starts the sub-16ms dual-stage capture pipeline:
-// Stage 1 immediately expands the pre-warmed 1x1 overlay shell;
-// Stage 2 concurrently locks the IOSurface/SampleBuffer frame from ScreenCaptureKit.
+// BeginCapture prepares the frame and shows the selector when capture is safe.
 func (c *AppController) BeginCapture(intent captureIntent) {
 	tHotkey := time.Now()
 	if c.scrollActive.Load() {
@@ -629,9 +640,7 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 	c.activeFrame = nil
 	c.captureReady = readyCh
 	c.frameReady = frameReady
-	if c.reclaim != nil {
-		c.reclaim.Stop()
-	}
+	c.stopReclaimLocked()
 	if c.activeBatch != nil {
 		c.activeBatch.Release()
 		c.activeBatch = nil
@@ -935,13 +944,16 @@ func (c *AppController) handleOverlayPin(rect core.LogicalRect, _ []core.Annotat
 	}
 }
 
-func (c *AppController) handleOverlayOCR(rect core.LogicalRect, _ []core.AnnotationItem) (*core.OCRResult, error) {
+func (c *AppController) handleOverlayOCR(ctx context.Context, rect core.LogicalRect, _ []core.AnnotationItem) (*core.OCRResult, error) {
 	var (
 		img        *image.NRGBA
 		layoutMode core.TextLayoutMode
 		compErr    error
 	)
 	runOnUI(func() {
+		if compErr = ctx.Err(); compErr != nil {
+			return
+		}
 		img, _, _, compErr = c.ensureCompositedSelection(rect)
 		if st := c.overlayCtrl.State(); st != nil {
 			layoutMode = st.OCRLayoutMode
@@ -952,7 +964,7 @@ func (c *AppController) handleOverlayOCR(rect core.LogicalRect, _ []core.Annotat
 	}
 
 	tOCR := time.Now()
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	res, err := c.platform.OCR.Recognize(ctx, img)
 	if err != nil {
@@ -1007,27 +1019,41 @@ func (c *AppController) stopFrameLocked() {
 	c.pendingRepeat = nil
 }
 
-func (c *AppController) scheduleReclaimLocked() {
-	if runtime.GOOS != "windows" || !mygo.App.IsReady() {
-		return
-	}
+func (c *AppController) stopReclaimLocked() {
 	if c.reclaim != nil {
 		c.reclaim.Stop()
+		c.reclaim = nil
 	}
-	c.reclaim = time.AfterFunc(750*time.Millisecond, func() {
-		recycled := false
+}
+
+// Stop cannot recall a timer already waiting for the UI thread. Check its
+// identity again there and before asking Go to return the freed pages.
+func (c *AppController) scheduleReclaimLocked() {
+	if (runtime.GOOS != "windows" && runtime.GOOS != "darwin") || !mygo.App.IsReady() {
+		return
+	}
+	c.stopReclaimLocked()
+	var timer *time.Timer
+	stillIdle := func() bool {
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		return c.reclaim == timer && c.state.State() == app.StateIdle
+	}
+	timer = time.AfterFunc(750*time.Millisecond, func() {
 		mygo.RunOnMain(func() {
-			if c.state.State() == app.StateIdle {
-				c.overlayCtrl.RecycleShell()
-				recycled = true
+			if !stillIdle() {
+				return
 			}
+			c.overlayCtrl.RecycleShell()
+			// Allow the last UI frame and driver cleanup to finish before GC.
+			time.AfterFunc(450*time.Millisecond, func() {
+				if stillIdle() {
+					debug.FreeOSMemory()
+				}
+			})
 		})
-		if !recycled {
-			return
-		}
-		// Allow the last UI frame and driver cleanup to finish before GC.
-		time.AfterFunc(450*time.Millisecond, debug.FreeOSMemory)
 	})
+	c.reclaim = timer
 }
 
 func (c *AppController) dismissToIdle() {
@@ -1241,12 +1267,12 @@ func (c *AppController) handlePinSaveImage(spec core.PinSpec) {
 	c.showToast("已保存贴图", filepath.Base(outPath), "success")
 }
 
-func (c *AppController) handlePinOCR(spec core.PinSpec) (*core.OCRResult, error) {
+func (c *AppController) handlePinOCR(ctx context.Context, spec core.PinSpec) (*core.OCRResult, error) {
 	if spec.Image == nil {
 		return nil, errors.New("pin has no image")
 	}
 	img := transformPinImage(spec.Image, spec.RotationDeg, spec.FlipH, spec.FlipV)
-	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
 	res, err := c.platform.OCR.Recognize(ctx, img)
 	if err != nil {
@@ -1341,6 +1367,7 @@ func (c *AppController) handlePinReannotate(spec core.PinSpec) {
 	}
 
 	c.mu.Lock()
+	c.stopReclaimLocked()
 	c.reannotatePin = &spec
 	c.activeDisplay = overlayDisp
 	c.mu.Unlock()

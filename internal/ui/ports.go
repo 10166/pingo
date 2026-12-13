@@ -5,6 +5,7 @@ import (
 	"image"
 
 	"github.com/10166/pingo/internal/core"
+	"github.com/egoist/mygo/ui"
 )
 
 // MagnifierSample holds the 11x11 pixel grid and color readout under the cursor.
@@ -68,10 +69,11 @@ const (
 
 // OverlayActions defines callbacks triggered by user actions in the screenshot overlay & toolbar.
 type OverlayActions struct {
+	PreparingOCR      *ui.Signal[bool]
 	OnCopy            func(rect core.LogicalRect, items []core.AnnotationItem)
 	OnSave            func(rect core.LogicalRect, items []core.AnnotationItem)
 	OnPin             func(rect core.LogicalRect, items []core.AnnotationItem)
-	OnOCR             func(rect core.LogicalRect, items []core.AnnotationItem) (*core.OCRResult, error)
+	OnOCR             func(ctx context.Context, rect core.LogicalRect, items []core.AnnotationItem) (*core.OCRResult, error)
 	OnQuickOCRText    func(text string)
 	OnFormatOCR       func(res *core.OCRResult, mode core.TextLayoutMode) string
 	OnCopyText        func(text string)
@@ -87,9 +89,10 @@ type OverlayActions struct {
 
 // PinActions defines callbacks triggered by a floating Pixel Pin window.
 type PinActions struct {
+	PreparingOCR  *ui.Signal[bool]
 	OnCopyImage   func(spec core.PinSpec)
 	OnSaveImage   func(spec core.PinSpec)
-	OnOCR         func(spec core.PinSpec) (*core.OCRResult, error)
+	OnOCR         func(ctx context.Context, spec core.PinSpec) (*core.OCRResult, error)
 	OnSelectText  func(res *core.OCRResult, start, end core.LogicalPoint, size core.LogicalSize) ([]core.NormalizedRect, string)
 	OnCopyText    func(text string)
 	OnReannotate  func(spec core.PinSpec)

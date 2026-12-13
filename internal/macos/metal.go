@@ -27,16 +27,12 @@ type MetalBridgeImpl struct {
 	deviceErr  error
 }
 
-// NewMetalBridge initializes a MetalBridgeImpl backed by the system default MTLDevice.
+// NewMetalBridge defers creating the default device until the first texture bind.
 func NewMetalBridge() (*MetalBridgeImpl, error) {
 	if err := initRuntime(); err != nil {
 		return nil, err
 	}
-	m := &MetalBridgeImpl{}
-	if _, err := m.getDevice(); err != nil {
-		return nil, err
-	}
-	return m, nil
+	return &MetalBridgeImpl{}, nil
 }
 
 func (m *MetalBridgeImpl) getDevice() (objc.ID, error) {

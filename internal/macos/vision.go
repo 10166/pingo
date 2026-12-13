@@ -9,9 +9,11 @@ import (
 	"image/draw"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
+	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 
 	"github.com/10166/pingo/internal/core"
@@ -33,11 +35,18 @@ func NewVisionOCR() (*VisionOCR, error) {
 	if err := initRuntime(); err != nil {
 		return nil, err
 	}
-	if class("VNImageRequestHandler") == 0 || class("VNRecognizeTextRequest") == 0 {
-		return nil, errors.New("macos: Vision.framework classes unavailable")
-	}
 	return &VisionOCR{}, nil
 }
+
+var loadVision = sync.OnceValue(func() error {
+	if _, err := purego.Dlopen("/System/Library/Frameworks/Vision.framework/Vision", purego.RTLD_GLOBAL|purego.RTLD_NOW); err != nil {
+		return err
+	}
+	if class("VNImageRequestHandler") == 0 || class("VNRecognizeTextRequest") == 0 {
+		return errors.New("macos: Vision.framework classes unavailable")
+	}
+	return nil
+})
 
 // Recognize runs local Neural-Engine-accelerated text and barcode recognition on img.
 // Returned NormalizedRect boxes are converted from Vision bottom-left Y-up to canonical top-left Y-down.
@@ -52,8 +61,11 @@ func (v *VisionOCR) Recognize(ctx context.Context, img image.Image) (*core.OCRRe
 		return nil, err
 	}
 
+	if err := loadVision(); err != nil {
+		return nil, err
+	}
 	start := time.Now()
-	rgba := imageToRGBA(downscaleForOCR(img, 2048))
+	rgba := imageToRGBA(downscaleForOCR(img, maxVisionSide))
 	w := rgba.Bounds().Dx()
 	h := rgba.Bounds().Dy()
 	if w <= 0 || h <= 0 || len(rgba.Pix) == 0 {

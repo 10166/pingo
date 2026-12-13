@@ -18,7 +18,17 @@ var appVersion = "1.2.0"
 
 var thirdPartyNotices string
 
+// Platform helpers run before the app loads preferences or registers hotkeys.
+var workerMain func() error
+
 func main() {
+	if workerMain != nil {
+		if err := workerMain(); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	// Packaged builds may override mygo.json's version at build time.
 	if version := mygo.App.Version(); version != "" {
 		appVersion = version

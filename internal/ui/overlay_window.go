@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"math"
@@ -108,6 +109,7 @@ type OverlayState struct {
 	OCRResult     *core.OCRResult
 	OCRLoading    bool
 	OCRSeq        uint64
+	cancelOCR     context.CancelFunc
 	OCRPanelRect  core.LogicalRect
 	OCRLayoutMode core.TextLayoutMode
 	OCRSelected   *ui.Signal[string]
@@ -201,6 +203,10 @@ func (st *OverlayState) ClearSessionData() {
 	st.DraftItem = nil
 	st.EditingText = false
 	st.TextDraft.Set("")
+	if st.cancelOCR != nil {
+		st.cancelOCR()
+		st.cancelOCR = nil
+	}
 	st.OCRSeq++
 	st.OCRLoading = false
 	st.OCRResult = nil
@@ -270,7 +276,7 @@ func (oc *OverlayController) SetAnnotationDoc(doc AnnotationDocPort) {
 	}
 }
 
-// Prewarm creates the 1x1 hidden, texture-free, transparent frameless shell window on startup.
+// Prewarm creates the hidden 1x1 shell if needed.
 func (oc *OverlayController) Prewarm(display core.DisplayInfo) {
 	oc.mu.Lock()
 	if oc.prewarmed && oc.win != nil && !oc.win.IsDestroyed() {
@@ -313,9 +319,8 @@ func (oc *OverlayController) Prewarm(display core.DisplayInfo) {
 	oc.mu.Unlock()
 }
 
-// RecycleShell discards the last full-screen DirectComposition surface.
-// Keep a hidden replacement alive before destroying the old window so the
-// application never sees a last-window close. Call on the UI thread.
+// RecycleShell releases the hidden renderer on the UI thread. Windows keeps
+// a replacement shell alive to avoid quitting when the last window closes.
 func (oc *OverlayController) RecycleShell() {
 	oc.mu.Lock()
 	old := oc.win
@@ -325,8 +330,13 @@ func (oc *OverlayController) RecycleShell() {
 	}
 	display := oc.state.Display
 	oc.prewarmed = false
+	oc.win = nil
+	oc.state.canvas = ui.Element{}
+	oc.state.uiCtx = nil
 	oc.mu.Unlock()
-	oc.Prewarm(display)
+	if isWindows {
+		oc.Prewarm(display)
+	}
 	old.Destroy()
 }
 
@@ -603,7 +613,12 @@ func OverlayView(st *OverlayState) {
 				Style(s.Position(s.Absolute), s.Left(func() float32 { return maxFloat32(16, widthOf()/2-110) }), s.Top(24), s.Width(220), s.Height(40), s.Padding(6, 14), s.Gap(8), s.Radius(20), s.Background(ThemeTokens.SurfaceElevated), s.BorderWidth(1), s.BorderColor(ThemeTokens.Accent), s.Shadow(s.BoxShadow{X: 0, Y: 8, Blur: 20, Spread: 0, Color: ThemeTokens.ShadowColor}), s.Align(s.Center), s.Justify(s.Center), s.ZIndex(32)).
 				Children(func() {
 					ui.Box().Style(s.Width(8), s.Height(8), s.Radius(4), s.Background(ThemeTokens.Accent))
-					ui.Text("正在离线识别文字...").
+					ui.Text(func() string {
+						if st.Actions.PreparingOCR != nil && st.Actions.PreparingOCR.Get() {
+							return "正在准备识别模型 · Esc 取消"
+						}
+						return "正在离线识别文字..."
+					}).
 						Style(s.FontSize(13), s.FontWeight(600), s.TextColor(ThemeTokens.TextPrimary))
 				})
 		})
@@ -806,11 +821,15 @@ func triggerOverlayOCR(st *OverlayState) {
 	items := st.annotationItems()
 	st.OCRSeq++
 	seq := st.OCRSeq
+	ctx, cancel := context.WithCancel(context.Background())
+	st.cancelOCR = cancel
 
 	applyResult := func(res *core.OCRResult, err error) {
+		cancel()
 		if st.OCRSeq != seq {
 			return
 		}
+		st.cancelOCR = nil
 		st.OCRLoading = false
 		if err != nil {
 			st.StatusToast = "OCR 识别失败: " + err.Error()
@@ -851,12 +870,12 @@ func triggerOverlayOCR(st *OverlayState) {
 
 	if !mygo.App.IsReady() {
 		// Synchronous path for headless tests, where there is no UI loop to post to.
-		res, err := st.Actions.OnOCR(sel, items)
+		res, err := st.Actions.OnOCR(ctx, sel, items)
 		applyResult(res, err)
 		return
 	}
 	go func() {
-		res, err := st.Actions.OnOCR(sel, items)
+		res, err := st.Actions.OnOCR(ctx, sel, items)
 		runOnUI(func() {
 			applyResult(res, err)
 		})

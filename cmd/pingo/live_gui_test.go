@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"image"
+	"image/draw"
 	"image/png"
 	"os"
 	"os/exec"
@@ -22,6 +23,10 @@ import (
 	"github.com/ebitengine/purego"
 	"github.com/ebitengine/purego/objc"
 	"github.com/egoist/mygo"
+	"golang.org/x/image/font"
+	"golang.org/x/image/font/gofont/goregular"
+	"golang.org/x/image/font/opentype"
+	"golang.org/x/image/math/fixed"
 )
 
 var (
@@ -29,9 +34,13 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	if workerMain != nil {
+		main()
+		return
+	}
 	runtime.LockOSThread()
 	if os.Getenv("PINGO_MACOS_LIVE") == "1" {
-		mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+		configurePlatformApp()
 		mygo.App.OnQuitCanceled(func() {
 			fmt.Fprintln(os.Stderr, "PinGo live test: a window canceled application quit")
 			os.Exit(1)
@@ -103,8 +112,22 @@ func TestLiveRapidCaptureRestart(t *testing.T) {
 	if err := plat.Capturer.Warmup(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	mygo.RunOnMain(func() { ctrl.overlayCtrl.Prewarm(ctrl.primaryLogicalDisplay()) })
 	for i := range 6 {
+		// Exercise both rapid reuse and a new renderer after going idle.
+		if i == 3 {
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				var released bool
+				mygo.RunOnMain(func() { released = ctrl.overlayCtrl.NativeHandle() == 0 })
+				if released {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("idle overlay still owns a native window")
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+		}
 		var ready <-chan struct{}
 		start := time.Now()
 		mygo.RunOnMain(func() {
@@ -685,4 +708,55 @@ func TestLivePermissionWelcome(t *testing.T) {
 			t.Error("missing screen access should return to the guide without capturing")
 		}
 	})
+}
+
+func TestLiveVisionWorker(t *testing.T) {
+	if os.Getenv("PINGO_MACOS_LIVE") != "1" {
+		t.Skip("requires macOS Vision")
+	}
+	p, err := newPlatform()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Capturer.Close()
+	f, err := opentype.Parse(goregular.TTF)
+	if err != nil {
+		t.Fatal(err)
+	}
+	face, err := opentype.NewFace(f, &opentype.FaceOptions{Size: 50, DPI: 72})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer face.Close()
+	img := image.NewNRGBA(image.Rect(0, 0, 640, 120))
+	draw.Draw(img, img.Bounds(), image.White, image.Point{}, draw.Src)
+	d := font.Drawer{Dst: img, Src: image.Black, Face: face, Dot: fixed.P(30, 75)}
+	d.DrawString("Screenshot 2026")
+	// Run the helper first. A direct request here would warm the OS cache
+	// and mask contention with the startup helper.
+	var first string
+	for range 2 {
+		ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+		res, err := p.OCR.Recognize(ctx, img)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if first == "" {
+			first = res.FullText
+		}
+		if res.FullText != first || !strings.Contains(res.FullText, "2026") || len(res.Blocks) == 0 {
+			t.Fatalf("unexpected recognition: %+v", res)
+		}
+		t.Logf("worker returned %q in %v", res.FullText, res.Elapsed)
+	}
+	// The OS can vary its spelling between model releases.
+	direct, err := macos.NewVisionOCR()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := direct.Recognize(context.Background(), img)
+	if err != nil || want.FullText != first {
+		t.Fatalf("direct Vision result differs from worker: %+v, %v", want, err)
+	}
 }

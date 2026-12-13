@@ -54,7 +54,6 @@ var (
 	libIOSurf uintptr
 	libMetal  uintptr
 	libSCK    uintptr
-	libVision uintptr
 	libAppSvc uintptr
 	libSM     uintptr
 
@@ -155,7 +154,6 @@ func initRuntime() error {
 		libIOSurf = dl("/System/Library/Frameworks/IOSurface.framework/IOSurface")
 		libMetal = dl("/System/Library/Frameworks/Metal.framework/Metal")
 		libSCK = dl("/System/Library/Frameworks/ScreenCaptureKit.framework/ScreenCaptureKit")
-		libVision = dl("/System/Library/Frameworks/Vision.framework/Vision")
 		libAppSvc = dl("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices")
 		libSM = dl("/System/Library/Frameworks/ServiceManagement.framework/ServiceManagement")
 		if err != nil {

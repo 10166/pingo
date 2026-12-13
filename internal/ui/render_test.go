@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"errors"
 	"image"
 	"image/color"
@@ -273,6 +274,23 @@ func TestOverlayEscapeCancelsCapture(t *testing.T) {
 	}
 }
 
+func TestOverlayOCRWarmupStatus(t *testing.T) {
+	preparing := ui.NewSignal(true)
+	st := NewOverlayState(core.DisplayInfo{}, nil, OverlayActions{PreparingOCR: preparing})
+	st.OCRLoading = true
+	tester := ui.NewTester(func() { OverlayView(st) }, 900, 600)
+	tester.Frame()
+	if _, ok := tester.Find("正在准备识别模型 · Esc 取消"); !ok {
+		t.Fatal("missing model preparation status")
+	}
+	preparing.Set(false)
+	tester.Frame()
+	if _, ok := tester.Find("正在离线识别文字..."); !ok {
+		t.Fatal("overlay did not switch to recognition status")
+	}
+	assertCleanGraph(t, tester)
+}
+
 func TestQuickOCRDiscardsCanceledResult(t *testing.T) {
 	st := NewOverlayState(core.DisplayInfo{}, nil, OverlayActions{})
 	var copied string
@@ -283,9 +301,12 @@ func TestQuickOCRDiscardsCanceledResult(t *testing.T) {
 		st.Selection = core.LogicalRect{W: 200, H: 100}
 	}
 	start()
-	st.Actions.OnOCR = func(core.LogicalRect, []core.AnnotationItem) (*core.OCRResult, error) {
+	st.Actions.OnOCR = func(ctx context.Context, _ core.LogicalRect, _ []core.AnnotationItem) (*core.OCRResult, error) {
 		// Escape and reopen while the previous recognition is still running.
 		st.ClearSessionData()
+		if ctx.Err() != context.Canceled {
+			t.Fatal("dismissal did not cancel the OCR worker")
+		}
 		start()
 		return &core.OCRResult{FullText: "old"}, nil
 	}
@@ -293,7 +314,7 @@ func TestQuickOCRDiscardsCanceledResult(t *testing.T) {
 	if copied != "" || st.OCRResult != nil {
 		t.Fatal("canceled OCR affected the new capture")
 	}
-	st.Actions.OnOCR = func(core.LogicalRect, []core.AnnotationItem) (*core.OCRResult, error) {
+	st.Actions.OnOCR = func(context.Context, core.LogicalRect, []core.AnnotationItem) (*core.OCRResult, error) {
 		return &core.OCRResult{FullText: "new"}, nil
 	}
 	triggerOverlayOCR(st)
@@ -399,6 +420,44 @@ func TestToolbarSmartAvoidanceAndRender(t *testing.T) {
 	}
 }
 
+func TestPinEscapeStopsPendingOCR(t *testing.T) {
+	st := NewPinItemState(core.PinSpec{ID: "esc", Image: image.NewNRGBA(image.Rect(0, 0, 180, 100))})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	st.cancelOCR, st.OCRLoading = cancel, true
+	actions := PinActions{PreparingOCR: ui.NewSignal(true)}
+	tester := ui.NewTester(func() { PinView(st, actions, func() { t.Fatal("Escape closed the pin") }) }, 180, 100)
+	tester.Frame()
+	if _, ok := tester.Find("正在准备识别模型"); !ok {
+		t.Fatal("missing pin warmup status")
+	}
+	tester.Key(0, ui.KeyEscape)
+	if ctx.Err() != context.Canceled || st.OCRLoading || st.Spec.Image == nil {
+		t.Fatal("Escape must cancel the worker and leave the pin open")
+	}
+	assertCleanGraph(t, tester)
+}
+
+func TestClosePinCancelsOCR(t *testing.T) {
+	st := NewPinItemState(core.PinSpec{ID: "cancel", Image: image.NewNRGBA(image.Rect(0, 0, 180, 100))})
+	var called bool
+	actions := PinActions{OnOCR: func(ctx context.Context, _ core.PinSpec) (*core.OCRResult, error) {
+		called = true
+		st.Release()
+		if ctx.Err() != context.Canceled {
+			t.Fatal("closing the pin did not stop OCR")
+		}
+		return &core.OCRResult{FullText: "late result"}, nil
+	}}
+	tester := ui.NewTester(func() { PinView(st, actions, nil) }, 180, 100)
+	tester.Frame()
+	tester.Key(PrimaryMod(), ui.KeyO)
+	if !called || st.OCRLoading || st.OCRActive || st.OCRResult != nil || st.Spec.Image != nil {
+		t.Fatal("OCR outlived its pin")
+	}
+	assertCleanGraph(t, tester)
+}
+
 func TestRenderPinViewsAndLiveOCR(t *testing.T) {
 	// 1. Image pin (rotated & flipped with zoom badge)
 	pinImg := makeCheckerNRGBA(240, 160, color.NRGBA{R: 50, G: 130, B: 230, A: 255}, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
@@ -426,7 +485,7 @@ func TestRenderPinViewsAndLiveOCR(t *testing.T) {
 	ocrCalled := 0
 	var copiedOCR string
 	actions := PinActions{
-		OnOCR: func(spec core.PinSpec) (*core.OCRResult, error) {
+		OnOCR: func(_ context.Context, spec core.PinSpec) (*core.OCRResult, error) {
 			ocrCalled++
 			return &core.OCRResult{
 				FullText: "Hello PinGo OCR",
@@ -615,7 +674,7 @@ func TestOverlayIntentsOCRLayoutAndShiftAspectLock(t *testing.T) {
 	// 1. IntentQuickOCR auto-triggers OCR on drag release and toggles layout mode.
 	var ocrTriggered bool
 	stOCR := NewOverlayState(display, nil, OverlayActions{
-		OnOCR: func(rect core.LogicalRect, _ []core.AnnotationItem) (*core.OCRResult, error) {
+		OnOCR: func(_ context.Context, rect core.LogicalRect, _ []core.AnnotationItem) (*core.OCRResult, error) {
 			ocrTriggered = true
 			return &core.OCRResult{
 				FullText: "Line one Line two",
@@ -795,7 +854,7 @@ func TestOverlayToolbarButtonClicksViaTester(t *testing.T) {
 		OnCopy: func(core.LogicalRect, []core.AnnotationItem) { copiedCount++ },
 		OnSave: func(core.LogicalRect, []core.AnnotationItem) { savedCount++ },
 		OnPin:  func(core.LogicalRect, []core.AnnotationItem) { pinnedCount++ },
-		OnOCR: func(core.LogicalRect, []core.AnnotationItem) (*core.OCRResult, error) {
+		OnOCR: func(context.Context, core.LogicalRect, []core.AnnotationItem) (*core.OCRResult, error) {
 			ocrCount++
 			return &core.OCRResult{FullText: "ok"}, nil
 		},
@@ -875,7 +934,7 @@ func TestOverlayControl2PinOCRPanelAndSnap(t *testing.T) {
 				pinCount++
 			}
 		},
-		OnOCR: func(core.LogicalRect, []core.AnnotationItem) (*core.OCRResult, error) {
+		OnOCR: func(context.Context, core.LogicalRect, []core.AnnotationItem) (*core.OCRResult, error) {
 			return &core.OCRResult{
 				FullText: "你好 PinGo OCR",
 				Blocks: []core.OCRBlock{
@@ -1124,7 +1183,7 @@ func TestPinContextMenuViaTester(t *testing.T) {
 		c := ui.Current()
 		c.SetTheme(PinGoDarkTheme())
 		PinView(st, PinActions{
-			OnOCR: func(core.PinSpec) (*core.OCRResult, error) {
+			OnOCR: func(context.Context, core.PinSpec) (*core.OCRResult, error) {
 				ocrCalls++
 				return &core.OCRResult{FullText: "menu ocr"}, nil
 			},

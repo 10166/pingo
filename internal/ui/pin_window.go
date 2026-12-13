@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"image"
 	"math"
@@ -32,6 +33,7 @@ type PinItemState struct {
 	OCRResult       *core.OCRResult
 	OCRLoading      bool
 	OCRSeq          uint64
+	cancelOCR       context.CancelFunc
 	OCRActive       bool
 	OCRSelecting    bool
 	OCRDragStart    core.LogicalPoint
@@ -70,11 +72,21 @@ func pinCursor(st *PinItemState) s.CursorShape {
 	return s.CursorMove
 }
 
+func (st *PinItemState) stopOCR() {
+	if st.cancelOCR != nil {
+		st.cancelOCR()
+		st.cancelOCR = nil
+	}
+	st.OCRSeq++
+	st.OCRLoading = false
+}
+
 // Release frees the pin's bitmap pixel/GPU backing immediately.
 func (st *PinItemState) Release() {
 	if st == nil {
 		return
 	}
+	st.stopOCR()
 	if st.Bitmap != nil {
 		st.Bitmap.ReleasePixels()
 		st.Bitmap = nil
@@ -354,8 +366,7 @@ func PinView(st *PinItemState, actions PinActions, onClose func()) {
 	// Shortcuts for Pin Window: Esc / Cmd+W closes, Cmd+O toggles live OCR, Cmd+C copies OCR text.
 	ui.Shortcut(0, ui.KeyEscape, func() {
 		if st.OCRLoading {
-			st.OCRSeq++
-			st.OCRLoading = false
+			st.stopOCR()
 			st.Touch()
 			return
 		}
@@ -437,7 +448,12 @@ func PinView(st *PinItemState, actions PinActions, onClose func()) {
 			ui.Row().
 				Style(s.Position(s.Absolute), s.Right(8), s.Top(8), s.Padding(3, 8), s.Radius(6), s.Background(ThemeTokens.SurfaceGlass), s.BorderWidth(1), s.BorderColor(ThemeTokens.Accent)).
 				Children(func() {
-					ui.Text("识别中...").Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(ThemeTokens.Accent))
+					ui.Text(func() string {
+						if actions.PreparingOCR != nil && actions.PreparingOCR.Get() {
+							return "正在准备识别模型"
+						}
+						return "识别中..."
+					}).Style(s.FontSize(10.5), s.FontWeight(600), s.TextColor(ThemeTokens.Accent))
 				})
 		})
 
@@ -765,13 +781,17 @@ func triggerPinOCR(st *PinItemState, actions PinActions) {
 	}
 	st.OCRSeq++
 	seq := st.OCRSeq
+	ctx, cancel := context.WithCancel(context.Background())
+	st.cancelOCR = cancel
 	spec := st.Spec
 	restore := st.restoreImage
 
 	applyResult := func(res *core.OCRResult, err error) {
+		cancel()
 		if st.OCRSeq != seq {
 			return
 		}
+		st.cancelOCR = nil
 		st.OCRLoading = false
 		if err != nil {
 			win.Toast("贴图 OCR 失败: " + err.Error())
@@ -797,7 +817,7 @@ func triggerPinOCR(st *PinItemState, actions PinActions) {
 			if restore != nil {
 				spec.Image = restore()
 			}
-			res, err := actions.OnOCR(spec)
+			res, err := actions.OnOCR(ctx, spec)
 			win.Post(func() {
 				applyResult(res, err)
 			})
@@ -805,7 +825,7 @@ func triggerPinOCR(st *PinItemState, actions PinActions) {
 		return
 	}
 
-	res, err := actions.OnOCR(spec)
+	res, err := actions.OnOCR(ctx, spec)
 	applyResult(res, err)
 }
 
@@ -944,7 +964,7 @@ func (st *PinItemState) imageSpec() core.PinSpec {
 // For opaque pixels, straight and premultiplied RGBA are identical.
 // MyGo retains packed *image.RGBA without allocating another full bitmap.
 func bitmapFromPixels(img *image.NRGBA) *ui.Bitmap {
-	if isWindows && img.Opaque() {
+	if img.Opaque() {
 		return ui.NewBitmap(&image.RGBA{Pix: img.Pix, Stride: img.Stride, Rect: img.Rect})
 	}
 	return ui.NewBitmap(img)
