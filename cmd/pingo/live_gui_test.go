@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"image"
 	"image/png"
@@ -47,6 +48,56 @@ func TestMain(m *testing.M) {
 		os.Exit(<-codeCh)
 	}
 	os.Exit(m.Run())
+}
+
+// Reopen before AppKit's default hide animation would finish. Check the
+// window policy directly so a slow machine doesn't fail a timing threshold.
+func TestLiveRapidCaptureRestart(t *testing.T) {
+	if os.Getenv("PINGO_MACOS_LIVE") != "1" {
+		t.Skip("requires a live macOS desktop")
+	}
+	plat, err := macos.NewPlatform()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctrl := NewAppController(plat, nil, nil, nil)
+	defer mygo.RunOnMain(ctrl.Shutdown)
+	if !plat.Inspector.CheckPermissions().ScreenRecording {
+		t.Skip("requires screen recording permission")
+	}
+	if err := plat.Capturer.Warmup(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	mygo.RunOnMain(func() { ctrl.overlayCtrl.Prewarm(ctrl.primaryLogicalDisplay()) })
+	for i := range 6 {
+		var ready <-chan struct{}
+		start := time.Now()
+		mygo.RunOnMain(func() {
+			ctrl.BeginCapture(intentStandard)
+			ctrl.mu.Lock()
+			ready = ctrl.captureReady
+			ctrl.mu.Unlock()
+		})
+		select {
+		case <-ready:
+		case <-time.After(4 * time.Second):
+			t.Fatalf("capture %d timed out", i)
+		}
+		elapsed := time.Since(start)
+		mygo.RunOnMain(func() {
+			if !ctrl.overlayCtrl.IsActive() || ctrl.overlayCtrl.State().Backdrop == nil {
+				t.Errorf("capture %d missing backdrop", i)
+			}
+			win := objc.ID(ctrl.overlayCtrl.NativeHandle())
+			const animationNone = 2
+			if got := objc.Send[int](win, objc.RegisterName("animationBehavior")); got != animationNone {
+				t.Errorf("capture %d overlay animationBehavior = %d, want none", i, got)
+			}
+			ctrl.handleOverlayCancel()
+		})
+		t.Logf("capture %d ready in %v, dismissed in %v", i, elapsed, time.Since(start)-elapsed)
+		time.Sleep(90 * time.Millisecond)
+	}
 }
 
 func TestLiveDesktopOverlayToolbarAndPin(t *testing.T) {

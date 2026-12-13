@@ -33,6 +33,7 @@ const (
 	nsWindowCollectionBehaviorIgnoresCycle     uintptr = 1 << 6
 	nsWindowCollectionBehaviorFullScreenAux    uintptr = 1 << 8
 	nsWindowStyleMaskBorderless                uintptr = 0
+	nsWindowAnimationBehaviorNone              uintptr = 2
 
 	// SMAppServiceStatus
 	smAppServiceStatusNotRegistered    = 0
@@ -634,6 +635,9 @@ func (b *AppKitWindowBridge) ElevateToOverlay(nativeWindow uintptr) error {
 	WithAutoreleasePool(func() {
 		win := objc.ID(nativeWindow)
 		send(win, "setStyleMask:", nsWindowStyleMaskBorderless)
+		// An in-flight orderOut animation can stall the next window list
+		// query for hundreds of milliseconds on rapid capture restarts.
+		send(win, "setAnimationBehavior:", nsWindowAnimationBehaviorNone)
 		send(win, "setLevel:", nsScreenSaverWindowLevel)
 		send(win, "setCollectionBehavior:", nsWindowCollectionBehaviorCanJoinAllSpaces|nsWindowCollectionBehaviorFullScreenAux|nsWindowCollectionBehaviorStationary|nsWindowCollectionBehaviorIgnoresCycle)
 		send(win, "setHidesOnDeactivate:", boolArg(false))
