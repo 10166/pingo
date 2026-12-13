@@ -217,6 +217,90 @@ func TestOverlayInteractionsViaTester(t *testing.T) {
 	st.ClearSessionData()
 }
 
+func TestOverlayEscapeCancelsCapture(t *testing.T) {
+	for _, phase := range []string{"before selection", "Ctrl still held", "dragging", "style", "text", "OCR loading", "OCR result"} {
+		t.Run(phase, func(t *testing.T) {
+			var cancels int
+			ctrl := NewOverlayController(nil, OverlayActions{})
+			ctrl.SetActions(OverlayActions{OnCancel: func() {
+				cancels++
+				ctrl.Dismiss()
+			}})
+			ctrl.BeginSession(core.DisplayInfo{Bounds: core.LogicalRect{W: 900, H: 600}, Scale: 1}, nil, nil)
+			st := ctrl.State()
+			tester := ui.NewTester(func() { OverlayView(st) }, 900, 600)
+			tester.Frame()
+			var mods ui.Modifiers
+			switch phase {
+			case "before selection":
+			case "Ctrl still held":
+				mods = ui.Ctrl
+			case "dragging":
+				tester.Press(ui.Point{X: 100, Y: 100}, 0)
+				tester.MoveTo(ui.Point{X: 360, Y: 300})
+				if st.DragMode != "select" {
+					t.Fatal("selection drag did not start")
+				}
+			default:
+				st.HasSelection = true
+				st.Selection = core.LogicalRect{X: 50, Y: 50, W: 400, H: 300}
+				st.ShowStylePopover = phase == "style"
+				st.EditingText = phase == "text"
+				st.OCRLoading = phase == "OCR loading"
+				if phase == "OCR result" {
+					st.OCRResult = &core.OCRResult{FullText: "result"}
+				}
+				st.Touch()
+				tester.Frame()
+				if st.EditingText {
+					tester.Type("draft")
+					if st.TextDraft.Peek() != "draft" {
+						t.Fatal("text editor did not receive keyboard focus")
+					}
+				}
+				if st.OCRResult != nil {
+					tester.ClickAt(ui.Point{X: 650, Y: 150})
+				}
+			}
+			tester.Key(mods, ui.KeyEscape)
+			if cancels != 1 || ctrl.IsActive() || st.HasSelection || st.DragMode != "" || st.EditingText ||
+				st.TextDraft.Peek() != "" || st.OCRLoading || st.OCRResult != nil || st.ShowStylePopover {
+				t.Fatalf("one Escape should cancel and clear the session, got %d cancellations", cancels)
+			}
+			assertCleanGraph(t, tester)
+		})
+	}
+}
+
+func TestQuickOCRDiscardsCanceledResult(t *testing.T) {
+	st := NewOverlayState(core.DisplayInfo{}, nil, OverlayActions{})
+	var copied string
+	st.Actions.OnQuickOCRText = func(text string) { copied = text }
+	start := func() {
+		st.Intent = IntentQuickOCR
+		st.HasSelection = true
+		st.Selection = core.LogicalRect{W: 200, H: 100}
+	}
+	start()
+	st.Actions.OnOCR = func(core.LogicalRect, []core.AnnotationItem) (*core.OCRResult, error) {
+		// Escape and reopen while the previous recognition is still running.
+		st.ClearSessionData()
+		start()
+		return &core.OCRResult{FullText: "old"}, nil
+	}
+	triggerOverlayOCR(st)
+	if copied != "" || st.OCRResult != nil {
+		t.Fatal("canceled OCR affected the new capture")
+	}
+	st.Actions.OnOCR = func(core.LogicalRect, []core.AnnotationItem) (*core.OCRResult, error) {
+		return &core.OCRResult{FullText: "new"}, nil
+	}
+	triggerOverlayOCR(st)
+	if copied != "new" {
+		t.Fatal("current quick OCR result was not copied")
+	}
+}
+
 func TestOverlayDragMagnifier(t *testing.T) {
 	st := NewOverlayState(core.DisplayInfo{Bounds: core.LogicalRect{W: 900, H: 600}, Scale: 1}, nil, OverlayActions{
 		OnSampleMagnifier: func(pt core.LogicalPoint) *MagnifierSample {
@@ -745,19 +829,15 @@ func TestOverlayToolbarButtonClicksViaTester(t *testing.T) {
 		label string
 		check func() int
 	}{
-		{"OCR", func() int { return ocrCount }},
 		{"长图", func() int { return scrollCount }},
 		{"贴图", func() int { return pinnedCount }},
 		{"保存", func() int { return savedCount }},
 		{"复制", func() int { return copiedCount }},
 		{"✕", func() int { return cancelCount }},
+		{"OCR", func() int { return ocrCount }},
 	} {
 		if err := tester.Click(tc.label); err != nil {
 			t.Fatalf("Click(%q) failed: %v", tc.label, err)
-		}
-		if tc.label == "OCR" && st.OCRResult != nil {
-			// Close the opened OCR panel before clicking the toolbar's close button.
-			tester.Key(0, ui.KeyEscape)
 		}
 		if tc.check() != 1 {
 			t.Fatalf("expected %q callback count=1, got %d", tc.label, tc.check())
@@ -854,7 +934,7 @@ func TestOverlayControl2PinOCRPanelAndSnap(t *testing.T) {
 		t.Fatalf("expected pin shortcut to trigger OnPin once, got %d", pinCount)
 	}
 
-	// 3. Click OCR button and verify OCR result panel renders, has valid OCRPanelRect, and closes on Esc.
+	// 3. The OCR panel's own close button keeps the selection.
 	if err := tester.Click("OCR"); err != nil {
 		t.Fatalf("Click OCR failed: %v", err)
 	}
@@ -862,9 +942,9 @@ func TestOverlayControl2PinOCRPanelAndSnap(t *testing.T) {
 	if st.OCRResult == nil || st.OCRPanelRect.Empty() {
 		t.Fatalf("expected OCRResult and OCRPanelRect populated, res=%v rect=%+v", st.OCRResult, st.OCRPanelRect)
 	}
-	tester.Key(0, ui.KeyEscape)
+	tester.ClickAt(ui.Point{X: float32(st.OCRPanelRect.Right()) - 24, Y: float32(st.OCRPanelRect.Y) + 24})
 	if st.OCRResult != nil || !st.HasSelection {
-		t.Fatalf("expected Esc to close OCR panel first while keeping selection, res=%v hasSel=%v", st.OCRResult, st.HasSelection)
+		t.Fatalf("expected ✕ to close only the OCR panel, res=%v hasSel=%v", st.OCRResult, st.HasSelection)
 	}
 	assertCleanGraph(t, tester)
 

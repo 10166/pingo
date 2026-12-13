@@ -64,7 +64,6 @@ type AppController struct {
 	toastCtrl   *ui.ToastController
 
 	// Active session state
-	intent              captureIntent
 	interactive, frozen time.Duration
 	activeDisplay       core.DisplayInfo
 	activeFrame         *core.CapturedFrame
@@ -83,6 +82,7 @@ type AppController struct {
 	scrollCancel context.CancelFunc
 	scrollPaused atomic.Bool
 	scrollActive atomic.Bool
+	scrollEscape bool // temporary global shortcut, UI thread only
 
 	// Hotkeys & updates
 	registeredHotkeys []string
@@ -142,6 +142,7 @@ func NewAppController(
 		OnSave:            ctrl.handleOverlaySave,
 		OnPin:             ctrl.handleOverlayPin,
 		OnOCR:             ctrl.handleOverlayOCR,
+		OnQuickOCRText:    ctrl.handleQuickOCRText,
 		OnFormatOCR:       ctrl.handleFormatOCR,
 		OnCopyText:        ctrl.handleCopyText,
 		OnCopyColor:       ctrl.handleCopyText,
@@ -535,6 +536,7 @@ func (c *AppController) handlePinShortcut() {
 
 func (c *AppController) registerHotkeys(hk core.HotkeyConfig) {
 	mygo.GlobalShortcut.UnregisterAll()
+	c.scrollEscape = false
 	c.registeredHotkeys = nil
 
 	bind := func(acc string, fn func()) {
@@ -557,6 +559,22 @@ func (c *AppController) registerHotkeys(hk core.HotkeyConfig) {
 		n := c.pinMgr.ClearAllClickThrough()
 		c.showToast("已解除鼠标穿透", fmt.Sprintf("恢复 %d 个贴图", n), "info")
 	})
+	if c.scrollActive.Load() {
+		c.bindScrollEscape()
+	}
+}
+
+// The scroll HUD leaves keyboard focus in the app being scrolled. Keep its
+// local shortcut as a fallback if the OS won't grant the temporary binding.
+func (c *AppController) bindScrollEscape() {
+	if !mygo.App.IsReady() {
+		return
+	}
+	if err := mygo.GlobalShortcut.Register("Escape", c.cancelScrollCapture); err != nil {
+		log.Printf("pingo: scroll capture Escape unavailable: %v", err)
+		return
+	}
+	c.scrollEscape = true
 }
 
 // BeginCapture starts the sub-16ms dual-stage capture pipeline:
@@ -588,7 +606,6 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 	c.mu.Lock()
 	c.stopFrameLocked()
 	c.cancelFrame = cancel
-	c.intent = intent
 	c.reannotatePin = nil
 	c.lastSample = nil
 	c.activeFrame = nil
@@ -931,19 +948,15 @@ func (c *AppController) handleOverlayOCR(rect core.LogicalRect, _ []core.Annotat
 		res.FullText = text
 	}
 
-	c.mu.Lock()
-	intent := c.intent
-	c.mu.Unlock()
-	if intent == intentQuickOCR && res != nil && res.FullText != "" {
-		runOnUI(func() {
-			if c.clipboard != nil {
-				_ = c.clipboard.WriteText(res.FullText)
-			}
-			c.dismissToIdle()
-			c.showToast(fmt.Sprintf("已识别并复制 %d 字", len([]rune(res.FullText))), previewSnippet(res.FullText), "success")
-		})
-	}
 	return res, nil
+}
+
+func (c *AppController) handleQuickOCRText(text string) {
+	if c.clipboard != nil {
+		_ = c.clipboard.WriteText(text)
+	}
+	c.dismissToIdle()
+	c.showToast(fmt.Sprintf("已识别并复制 %d 字", len([]rune(text))), previewSnippet(text), "success")
 }
 
 func (c *AppController) handleFormatOCR(res *core.OCRResult, mode core.TextLayoutMode) string {
@@ -1357,6 +1370,7 @@ func (c *AppController) handleStartScroll(rect core.LogicalRect) {
 	c.scrollMu.Unlock()
 	c.scrollPaused.Store(false)
 	c.scrollActive.Store(true)
+	c.bindScrollEscape()
 	c.scrollHUD.Open(globalRect, disp.Bounds)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -1473,6 +1487,10 @@ func (c *AppController) cancelScrollCapture() {
 
 func (c *AppController) stopScrollLoop() {
 	c.scrollActive.Store(false)
+	if c.scrollEscape {
+		mygo.GlobalShortcut.Unregister("Escape")
+		c.scrollEscape = false
+	}
 	c.mu.Lock()
 	cancel := c.scrollCancel
 	c.scrollCancel = nil

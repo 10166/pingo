@@ -182,7 +182,8 @@ stateDiagram-v2
     Capturing --> Idle: "权限缺失 -> 弹出系统权限引导"
 
     OverlayActive --> Annotating: "框选/吸附区域完成，展开浮动工具栏"
-    Annotating --> OverlayActive: "Esc 退出标注或重新调整选区"
+    Annotating --> OverlayActive: "重新调整选区"
+    Annotating --> Idle: "Esc 取消截图并丢弃未保存的标注"
     Annotating --> ScrollingCapture: "点击长截图 / Control+4 进入滚动拼接"
 
     ScrollingCapture --> Annotating: "结束滚动 -> 释放滑动帧缓冲，保留合图进入标注"
@@ -197,6 +198,7 @@ stateDiagram-v2
     ActionCopy --> Idle: "写入剪贴板 -> 释放帧缓冲/解绑纹理并缩回 1x1 orderOut"
     ActionSave --> Idle: "保存文件 -> 释放帧缓冲/解绑纹理并缩回 1x1 orderOut"
     ActionOCR --> Idle: "复制结果+Toast提示 -> 释放帧缓冲/解绑纹理并缩回 1x1 orderOut"
+    ActionOCR --> Idle: "Esc 取消截图并忽略后续识别结果"
     PinCreated --> Idle: "贴图独立常驻 -> 释放全屏帧缓冲并缩回 1x1 orderOut"
 
     Idle --> PinCreated: "Control+2 读取剪贴板图像/文本直接生成贴图"

@@ -32,7 +32,7 @@ const (
 	nsWindowCollectionBehaviorStationary       uintptr = 1 << 4
 	nsWindowCollectionBehaviorIgnoresCycle     uintptr = 1 << 6
 	nsWindowCollectionBehaviorFullScreenAux    uintptr = 1 << 8
-	nsWindowStyleMaskBorderless                uintptr = 0
+	nsWindowStyleMaskNonactivatingPanel        uintptr = 1 << 7
 	nsWindowAnimationBehaviorNone              uintptr = 2
 
 	// SMAppServiceStatus
@@ -634,7 +634,11 @@ func (b *AppKitWindowBridge) ElevateToOverlay(nativeWindow uintptr) error {
 	}
 	WithAutoreleasePool(func() {
 		win := objc.ID(nativeWindow)
-		send(win, "setStyleMask:", nsWindowStyleMaskBorderless)
+		// Keep MyGo's nonactivating NSPanel style when removing the title
+		// bar. AppKit needs it to take keyboard focus over another app.
+		if uintptr(send(win, "styleMask")) != nsWindowStyleMaskNonactivatingPanel {
+			send(win, "setStyleMask:", nsWindowStyleMaskNonactivatingPanel)
+		}
 		// An in-flight orderOut animation can stall the next window list
 		// query for hundreds of milliseconds on rapid capture restarts.
 		send(win, "setAnimationBehavior:", nsWindowAnimationBehaviorNone)

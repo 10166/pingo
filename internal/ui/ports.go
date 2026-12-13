@@ -71,6 +71,7 @@ type OverlayActions struct {
 	OnSave            func(rect core.LogicalRect, items []core.AnnotationItem)
 	OnPin             func(rect core.LogicalRect, items []core.AnnotationItem)
 	OnOCR             func(rect core.LogicalRect, items []core.AnnotationItem) (*core.OCRResult, error)
+	OnQuickOCRText    func(text string)
 	OnFormatOCR       func(res *core.OCRResult, mode core.TextLayoutMode) string
 	OnCopyText        func(text string)
 	OnCopyColor       func(text string)

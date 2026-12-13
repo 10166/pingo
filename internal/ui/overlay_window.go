@@ -697,33 +697,15 @@ func overlayCursor(st *OverlayState) s.CursorShape {
 func registerOverlayShortcuts(st *OverlayState) {
 	c := ui.Current()
 
-	ui.Shortcut(0, ui.KeyEscape, func() {
-		if st.EditingText {
-			st.cancelTextEditing()
-			return
-		}
-		if st.OCRLoading {
-			st.OCRSeq++
-			st.OCRLoading = false
-			st.Touch()
-			return
-		}
-		if st.OCRResult != nil {
-			st.OCRResult = nil
-			st.OCRSelected.Set("")
-			st.OCRPanelRect = core.LogicalRect{}
-			st.Touch()
-			return
-		}
-		if st.ShowStylePopover {
-			st.ShowStylePopover = false
-			st.Touch()
-			return
-		}
+	// Allow Escape while still holding the capture or selection modifier.
+	cancel := func() {
 		if st.Actions.OnCancel != nil {
 			st.Actions.OnCancel()
 		}
-	})
+	}
+	for _, mods := range []ui.Modifiers{0, ui.Ctrl, ui.Alt, ui.Shift} {
+		ui.Shortcut(mods, ui.KeyEscape, cancel)
+	}
 
 	ui.Shortcut(0, ui.KeyEnter, func() {
 		if st.EditingText || !st.HasSelection {
@@ -816,13 +798,6 @@ func registerOverlayShortcuts(st *OverlayState) {
 	ui.Shortcut(ui.Alt, ui.KeyDown, func() { nudge(0, 1, true) })
 }
 
-// cancelTextEditing drops the inline text editor and its draft.
-func (st *OverlayState) cancelTextEditing() {
-	st.EditingText = false
-	st.TextDraft.Set("")
-	st.Touch()
-}
-
 func triggerOverlayOCR(st *OverlayState) {
 	if st.Actions.OnOCR == nil || !st.HasSelection || st.OCRLoading {
 		return
@@ -844,6 +819,11 @@ func triggerOverlayOCR(st *OverlayState) {
 		}
 		if !st.HasSelection {
 			st.Touch()
+			return
+		}
+		// Only a result from this session may copy text and dismiss the overlay.
+		if st.Intent == IntentQuickOCR && res != nil && res.FullText != "" && st.Actions.OnQuickOCRText != nil {
+			st.Actions.OnQuickOCRText(res.FullText)
 			return
 		}
 		st.OCRResult = res

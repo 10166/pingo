@@ -128,11 +128,40 @@ func TestLiveRapidCaptureRestart(t *testing.T) {
 			if got := objc.Send[int](win, objc.RegisterName("animationBehavior")); got != animationNone {
 				t.Errorf("capture %d overlay animationBehavior = %d, want none", i, got)
 			}
-			ctrl.handleOverlayCancel()
+			// A hotkey opens the panel while another app is active. It must
+			// take keyboard input before the first click, on every reuse.
+			const nonactivatingPanel = 1 << 7
+			if objc.Send[uint](win, objc.RegisterName("styleMask"))&nonactivatingPanel == 0 ||
+				!objc.Send[bool](win, objc.RegisterName("isKeyWindow")) {
+				t.Errorf("capture %d overlay lost keyboard focus or panel style", i)
+			}
+			sendNSWindowKeyDown(uintptr(win), 0, 53, "\x1b")
+			if ctrl.overlayCtrl.IsActive() || ctrl.state.State() != app.StateIdle || ctrl.state.ActiveFrameCount() != 0 {
+				t.Errorf("capture %d Esc did not dismiss the overlay and release its frames", i)
+			}
 		})
 		t.Logf("capture %d ready in %v, dismissed in %v", i, elapsed, time.Since(start)-elapsed)
 		time.Sleep(90 * time.Millisecond)
 	}
+}
+
+func TestLiveScrollEscapeLifetime(t *testing.T) {
+	if os.Getenv("PINGO_MACOS_LIVE") != "1" {
+		t.Skip("requires a live macOS desktop")
+	}
+	ctrl := NewAppController(nil, nil, nil, nil)
+	defer mygo.RunOnMain(ctrl.Shutdown)
+	mygo.RunOnMain(func() {
+		ctrl.activeDisplay = core.DisplayInfo{Bounds: core.LogicalRect{W: 900, H: 600}, Scale: 1}
+		ctrl.handleStartScroll(core.LogicalRect{X: 100, Y: 100, W: 300, H: 200})
+		if !mygo.GlobalShortcut.IsRegistered("Escape") {
+			t.Error("scroll capture needs Escape while the target app has focus")
+		}
+		ctrl.cancelScrollCapture()
+		if mygo.GlobalShortcut.IsRegistered("Escape") {
+			t.Error("Escape remained registered after scroll capture")
+		}
+	})
 }
 
 func TestLiveDesktopOverlayToolbarAndPin(t *testing.T) {
@@ -427,11 +456,7 @@ func TestLiveDesktopOverlayToolbarAndPin(t *testing.T) {
 	ocrShot := filepath.Join(outDir, "live_ocr.png")
 	_ = exec.Command("/usr/sbin/screencapture", "-x", ocrShot).Run()
 
-	// Dismiss OCR panel with Escape first, then test Control+2 Pin on active selection!
-	mygo.RunOnMain(func() {
-		sendNSWindowKeyDown(ctrl.overlayCtrl.NativeHandle(), 0, 53, "\x1b") // Esc closes OCR panel
-	})
-	time.Sleep(150 * time.Millisecond)
+	// Pin directly with the OCR panel open. Escape would cancel the capture.
 	mygo.RunOnMain(func() {
 		sendNSWindowKeyDown(ctrl.overlayCtrl.NativeHandle(), 1<<18, 19, "2") // Control+2 pins selection
 	})

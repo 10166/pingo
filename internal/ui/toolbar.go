@@ -497,14 +497,6 @@ func inlineTextEditor(st *OverlayState, pos core.LogicalPoint, style core.Annota
 			ui.TextInput(st.TextDraft).
 				Placeholder("输入文字 (支持中文输入法)...").
 				OnSubmit(commit).
-				// Escape cancels the edit before the field can take the key.
-				OnKey(func(ev ui.KeyEvent) bool {
-					if ev.Key == ui.KeyEscape {
-						st.cancelTextEditing()
-						return true
-					}
-					return false
-				}).
 				AutoFocus().
 				Style(s.MinWidth(140), s.FontSize(fs), s.TextColor(ToUIColor(style.Color)))
 			toolbarActionPill("确定", "提交文字", alwaysActive, commit)
