@@ -96,14 +96,10 @@ func CropNRGBA(frame *core.CapturedFrame, rect core.LogicalRect) (*image.NRGBA, 
 		return nil, ErrEmptyRect
 	}
 
-	scale := effectiveScale(frame.Scale)
-	local := core.LogicalRect{
-		X: clipped.X - frame.Bounds.X,
-		Y: clipped.Y - frame.Bounds.Y,
-		W: clipped.W,
-		H: clipped.H,
-	}
-	phys := local.ToPhysical(scale)
+	phys := LogicalToDisplayPhysical(core.DisplayInfo{
+		Bounds: frame.Bounds, Scale: frame.Scale,
+		PhysicalSize: core.PhysicalSize{W: frame.Width, H: frame.Height},
+	}, clipped)
 	x0 := clampInt(phys.X, 0, frame.Width)
 	y0 := clampInt(phys.Y, 0, frame.Height)
 	x1 := clampInt(phys.X+phys.W, 0, frame.Width)

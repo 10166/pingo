@@ -43,10 +43,6 @@ func (m monitor) cursor(p image.Point) core.LogicalPoint {
 }
 
 func (m monitor) physical(r core.LogicalRect) image.Rectangle {
-	// Rounded DIP dimensions can lose a pixel at fractional scale.
-	if r == m.Bounds {
-		return m.pixels
-	}
 	p := capture.LogicalToDisplayPhysical(m.DisplayInfo, r)
 	return image.Rect(p.X, p.Y, p.X+p.W, p.Y+p.H).Add(m.pixels.Min)
 }

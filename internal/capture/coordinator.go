@@ -488,7 +488,16 @@ func DisplayLocalPointToLogical(display core.DisplayInfo, local core.LogicalPoin
 // using display.Scale (defaulting to 1.0 when <= 0).
 func LogicalToDisplayPhysical(display core.DisplayInfo, rect core.LogicalRect) core.PhysicalRect {
 	local := LogicalToDisplayLocal(display, rect)
-	return local.ToPhysical(effectiveScale(display.Scale))
+	p := local.ToPhysical(effectiveScale(display.Scale))
+	// Fractional DPI can round the logical desktop size down or up. Anchor
+	// each touching edge to the actual pixel extent, including partial crops.
+	if rect.W > 0 && display.PhysicalSize.W > 0 && rect.Right() == display.Bounds.Right() {
+		p.W = max(0, display.PhysicalSize.W-p.X)
+	}
+	if rect.H > 0 && display.PhysicalSize.H > 0 && rect.Bottom() == display.Bounds.Bottom() {
+		p.H = max(0, display.PhysicalSize.H-p.Y)
+	}
+	return p
 }
 
 // DisplayPhysicalToLogical converts a display-local physical pixel rectangle into global logical coordinates.
