@@ -32,6 +32,10 @@ func TestMain(m *testing.M) {
 	runtime.LockOSThread()
 	if os.Getenv("PINGO_MACOS_LIVE") == "1" {
 		mygo.App.SetActivationPolicy(mygo.ActivationPolicyAccessory)
+		mygo.App.OnQuitCanceled(func() {
+			fmt.Fprintln(os.Stderr, "PinGo live test: a window canceled application quit")
+			os.Exit(1)
+		})
 		codeCh := make(chan int, 1)
 		mygo.App.WhenReady(func() {
 			go func() {
@@ -48,6 +52,37 @@ func TestMain(m *testing.M) {
 		os.Exit(<-codeCh)
 	}
 	os.Exit(m.Run())
+}
+
+func TestLiveQuitWithHiddenWindows(t *testing.T) {
+	if os.Getenv("PINGO_MACOS_LIVE") != "1" {
+		t.Skip("requires a live macOS desktop")
+	}
+	ctrl := NewAppController(nil, nil, nil, nil)
+	mygo.RunOnMain(func() {
+		existing := make(map[*mygo.Window]bool)
+		for _, w := range mygo.Windows() {
+			existing[w] = true
+		}
+		ctrl.prefsWin.Open()
+		ctrl.historyWin.Open()
+		hidden := 0
+		for _, w := range mygo.Windows() {
+			if existing[w] {
+				continue
+			}
+			title := w.Title()
+			w.Close()
+			if w.IsDestroyed() || w.IsVisible() {
+				t.Errorf("ordinary close should only hide %q", title)
+			}
+			hidden++
+		}
+		if hidden != 2 {
+			t.Errorf("expected two reusable windows, got %d", hidden)
+		}
+		// Leave both hidden for TestMain's real App.Quit call.
+	})
 }
 
 // Reopen before AppKit's default hide animation would finish. Check the

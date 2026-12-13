@@ -37,11 +37,10 @@ func excludeFromCapture(w *mygo.Window) {
 	}
 }
 
-// Keep windows reusable during normal interaction, but let a tray quit close them.
+// MyGo closes even hidden windows during quit. Detach the hide handler first
+// so it only cancels ordinary window closes, never the application's quit.
 func hideOnClose(w *mygo.Window, hide func()) {
 	off := w.OnClose(func(e *mygo.CloseEvent) { e.PreventDefault(); hide() })
-	if isWindows {
-		remove := mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { off() })
-		w.OnClosed(remove)
-	}
+	remove := mygo.App.OnBeforeQuit(func(*mygo.QuitEvent) { off() })
+	w.OnClosed(remove)
 }
