@@ -643,3 +643,46 @@ func hasNonBlackPixels(img *image.NRGBA) bool {
 	}
 	return false
 }
+
+func TestLivePermissionWelcome(t *testing.T) {
+	if os.Getenv("PINGO_MACOS_LIVE") != "1" {
+		t.Skip("requires a live macOS desktop")
+	}
+	ctrl := NewAppController(nil, nil, nil, nil)
+	var win *mygo.Window
+	mygo.RunOnMain(func() {
+		ctrl.showStartupPermissions() // The stub denies both without touching system settings.
+		for _, w := range mygo.Windows() {
+			if w.Title() == "PinGo 偏好设置" && w.IsVisible() {
+				win = w
+			}
+		}
+	})
+	if win == nil {
+		t.Fatal("no onboarding window")
+	}
+	if out := os.Getenv("PINGO_LIVE_OUT_DIR"); out != "" {
+		data, err := win.CapturePage()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(out, "welcome.png"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mygo.RunOnMain(func() {
+		defer win.Destroy()
+		ctrl.prefsWin.HidePermissionGuide()
+		if win.IsVisible() {
+			t.Error("welcome should close")
+		}
+		ctrl.prefsWin.Open()
+		if ctrl.prefsWin.State().ActiveTab != "general" {
+			t.Error("regular preferences should show the sidebar")
+		}
+		ctrl.BeginCapture(intentStandard)
+		if ctrl.prefsWin.State().ActiveTab != "guide" || ctrl.overlayCtrl.IsActive() {
+			t.Error("missing screen access should return to the guide without capturing")
+		}
+	})
+}

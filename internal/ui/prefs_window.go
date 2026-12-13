@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"strings"
@@ -14,6 +15,7 @@ import (
 )
 
 const (
+	prefsTabGuide       = "guide"
 	prefsTabGeneral     = "general"
 	prefsTabHotkeys     = "hotkeys"
 	prefsTabExport      = "export"
@@ -33,6 +35,9 @@ type PrefsState struct {
 	Config          core.Config
 	Conflicts       []string
 	Permissions     core.PermissionStatus
+	guideCancel     context.CancelFunc
+	permissionError string
+	screenOpened    bool
 	RecordingField  string // "", "capture", "pin", "ocr", "scroll", "toggle_pins", "clear_ct"
 	FormatChoice    string
 	MaxEntriesText  string
@@ -42,6 +47,10 @@ type PrefsState struct {
 	UpdateInfo      *core.UpdateInfo
 	CheckingUpdates bool
 	UpdateError     string
+	Installing      bool
+	InstallPercent  int
+	InstallError    string
+	UpdateReady     bool
 	AppVersion      string
 	Actions         PrefsActions
 
@@ -139,7 +148,14 @@ func (st *PrefsState) SetTab(tab string) {
 	if tab == "" {
 		tab = prefsTabGeneral
 	}
+	if st.ActiveTab != tab {
+		st.stopPermissionGuide()
+		st.permissionError = ""
+	}
 	st.ActiveTab = tab
+	if tab == prefsTabPermissions || tab == prefsTabGuide {
+		st.refreshPermissions()
+	}
 	st.RecordingField = ""
 	st.Touch()
 }
@@ -227,6 +243,7 @@ func (pc *PrefsWindowController) SetCheckingUpdates(checking bool) {
 	runOnUI(func() {
 		st.CheckingUpdates = checking
 		if checking {
+			st.InstallError = ""
 			st.UpdateError = ""
 		}
 		st.Touch()
@@ -248,14 +265,14 @@ func (pc *PrefsWindowController) OpenTab(tab string) {
 	// Without a tab, the window opens on the pane it was left on.
 	if tab != "" {
 		st.SetTab(tab)
-	} else if st.ActiveTab == "" {
+	} else if st.ActiveTab == "" || st.ActiveTab == prefsTabGuide {
 		st.SetTab(prefsTabGeneral)
 	} else {
 		st.RecordingField = ""
 	}
 
-	if st.Actions.CheckPermissions != nil {
-		st.Permissions = st.Actions.CheckPermissions()
+	if tab != prefsTabGuide && tab != prefsTabPermissions {
+		st.refreshPermissions()
 	}
 	if st.Actions.LoadConfig != nil {
 		st.Config = st.Actions.LoadConfig()
@@ -286,13 +303,23 @@ func (pc *PrefsWindowController) OpenTab(tab string) {
 			BackgroundColor: "light-dark(#f5f5f7, #1d1d20)",
 			DisableMaximize: true,
 			Content: ui.View(func() {
-				PrefsView(st, func() {
-					pc.Hide()
+				ui.DynamicOn(func() bool { st.ver.Get(); return st.ActiveTab == prefsTabGuide }, func(guide bool) {
+					if guide {
+						permissionWelcome(st, pc.Hide)
+					} else {
+						PrefsView(st, pc.Hide)
+					}
 				})
 			}),
 		})
 		excludeFromCapture(win)
 		hideOnClose(win, pc.Hide)
+		win.OnHide(st.stopPermissionGuide)
+		win.OnFocus(func() {
+			if st.ActiveTab == prefsTabGuide || st.ActiveTab == prefsTabPermissions {
+				st.refreshPermissions()
+			}
+		})
 		pc.mu.Lock()
 		pc.win = win
 		pc.mu.Unlock()
@@ -978,43 +1005,7 @@ func prefsPermissionsPane(st *PrefsState, pal prefsThemePalette) {
 		check()
 		return
 	}
-	screenRecording := func() bool {
-		st.ver.Get()
-		return st.Permissions.ScreenRecording
-	}
-	accessibility := func() bool {
-		st.ver.Get()
-		return st.Permissions.Accessibility
-	}
-	prefsGroup(pal, "macOS 系统授权", func() {
-		permissionRowModern(pal, "屏幕录制", "用于 ScreenCaptureKit 零拷贝冻屏捕获", screenRecording, func() {
-			if st.Actions.RequestScreenRecording != nil {
-				st.Permissions.ScreenRecording = st.Actions.RequestScreenRecording()
-			}
-			if st.Actions.OpenPermissionSettings != nil {
-				_ = st.Actions.OpenPermissionSettings("screen")
-			}
-			st.Touch()
-		})
-		prefsDivider(pal)
-		permissionRowModern(pal, "辅助功能", "用于识别窗口内按钮、输入框等控件边界（未授权自动降级）", accessibility, func() {
-			if st.Actions.OpenPermissionSettings != nil {
-				_ = st.Actions.OpenPermissionSettings("accessibility")
-			}
-		})
-	})
-
-	ui.Row().Style(style.Width(style.Fill), style.Align(style.Center), style.Justify(style.SpaceBetween)).Children(func() {
-		ui.Text("授权完成后若仍显示未授权，可点击右侧重新检测").Style(style.FontSize(11.5), style.TextColor(pal.TextMuted))
-		ui.Button("重新检测权限").Key("recheck_perms").OnClick(func() {
-			if st.Actions.CheckPermissions != nil {
-				st.Permissions = st.Actions.CheckPermissions()
-				st.StatusMessage = "权限状态已刷新"
-				st.StatusIsError = false
-				st.Touch()
-			}
-		})
-	})
+	permissionControls(st, pal, nil)
 }
 
 func prefsUpdatesPane(st *PrefsState, pal prefsThemePalette, icons *prefsIconSet) {
@@ -1094,10 +1085,10 @@ func prefsUpdatesPane(st *PrefsState, pal prefsThemePalette, icons *prefsIconSet
 					Key("check_updates_btn").
 					Disabled(func() bool {
 						st.ver.Get()
-						return st.CheckingUpdates
+						return st.CheckingUpdates || st.Installing || st.UpdateReady
 					}).
 					OnClick(func() {
-						if st.CheckingUpdates || st.Actions.CheckUpdates == nil {
+						if st.CheckingUpdates || st.Installing || st.UpdateReady || st.Actions.CheckUpdates == nil {
 							return
 						}
 						st.CheckingUpdates = true
@@ -1134,7 +1125,7 @@ func prefsUpdatesPane(st *PrefsState, pal prefsThemePalette, icons *prefsIconSet
 		if st.UpdateInfo == nil || !st.UpdateInfo.HasUpdate {
 			return ""
 		}
-		return st.UpdateInfo.TagName + "@" + st.UpdateInfo.LatestVersion
+		return fmt.Sprintf("%s@%s/%t", st.UpdateInfo.TagName, st.UpdateInfo.LatestVersion, st.UpdateInfo.HasUpdatePackage)
 	}, func(release string) {
 		if release == "" {
 			return
@@ -1158,12 +1149,12 @@ func prefsUpdatesPane(st *PrefsState, pal prefsThemePalette, icons *prefsIconSet
 					ui.Text(notes).Style(style.FontSize(12), style.TextColor(pal.TextSecondary))
 				}
 
+				canInstall := info.HasUpdatePackage && st.Actions.InstallUpdate != nil && st.Actions.Restart != nil
+				ui.Show(func() bool { st.ver.Get(); return st.InstallError != "" }, func() {
+					ui.Text(func() string { st.ver.Get(); return st.InstallError }).Style(style.FontSize(12), style.TextColor(pal.Danger))
+				})
 				ui.Row().Style(style.Gap(8), style.Align(style.Center)).Children(func() {
-					dlLabel := "下载更新"
-					if info.AssetName != "" {
-						dlLabel = "下载 " + info.AssetName
-					}
-					ui.PrimaryButton(dlLabel).Key("download_update").OnClick(func() {
+					download := func() {
 						target := info.DownloadURL
 						if target == "" {
 							target = info.HTMLURL
@@ -1174,7 +1165,28 @@ func prefsUpdatesPane(st *PrefsState, pal prefsThemePalette, icons *prefsIconSet
 						if st.Actions.OpenURL != nil {
 							_ = st.Actions.OpenURL(target)
 						}
-					})
+					}
+					if canInstall {
+						ui.PrimaryButton(func() string {
+							st.ver.Get()
+							switch {
+							case st.UpdateReady:
+								return "重启完成更新"
+							case st.Installing && st.InstallPercent == 100:
+								return "正在校验并安装…"
+							case st.Installing:
+								return fmt.Sprintf("正在下载 %d%%", st.InstallPercent)
+							default:
+								return "下载并安装"
+							}
+						}).Key("install_update").Disabled(func() bool {
+							st.ver.Get()
+							return st.Installing || st.CheckingUpdates
+						}).OnClick(func() { st.installOrRestart(c, info.LatestVersion) })
+						ui.Button("手动下载").Key("download_update").OnClick(download)
+					} else {
+						ui.PrimaryButton("下载更新").Key("download_update").OnClick(download)
+					}
 					ui.Button("查看发布说明").Key("view_release_notes").OnClick(func() {
 						target := info.HTMLURL
 						if target == "" {
@@ -1187,6 +1199,39 @@ func prefsUpdatesPane(st *PrefsState, pal prefsThemePalette, icons *prefsIconSet
 				})
 			})
 	})
+}
+
+func (st *PrefsState) installOrRestart(c *ui.Context, version string) {
+	if st.Installing || st.CheckingUpdates {
+		return
+	}
+	st.InstallError = ""
+	if st.UpdateReady {
+		if err := st.Actions.Restart(); err != nil {
+			st.InstallError = err.Error()
+		}
+		st.Touch()
+		return
+	}
+	st.Installing = true
+	st.InstallPercent = 0
+	st.Touch()
+	go func() {
+		err := st.Actions.InstallUpdate(version, func(percent int) {
+			c.Post(func() {
+				st.InstallPercent = percent
+				st.Touch()
+			})
+		})
+		c.Post(func() {
+			st.Installing = false
+			st.UpdateReady = err == nil
+			if err != nil {
+				st.InstallError = err.Error()
+			}
+			st.Touch()
+		})
+	}()
 }
 
 func prefsGroup(pal prefsThemePalette, caption string, content func()) {
@@ -1224,7 +1269,7 @@ func prefsRow[T, S ui.StringValue](pal prefsThemePalette, title T, subtitle S, c
 
 // permissionRowModern is a row telling whether a permission is granted, with
 // the button to get it while granted reports it is not.
-func permissionRowModern(pal prefsThemePalette, name, desc string, granted func() bool, onOpen func()) {
+func permissionRowModern(pal prefsThemePalette, name, desc string, required bool, granted func() bool, onOpen func()) {
 	prefsRow(pal, name, desc, func() {
 		ui.Row().Style(style.Align(style.Center), style.Gap(8)).Children(func() {
 			ui.Row().
@@ -1254,7 +1299,11 @@ func permissionRowModern(pal prefsThemePalette, name, desc string, granted func(
 					}))
 				})
 			ui.Show(func() bool { return !granted() }, func() {
-				ui.Button("前往授权").Key("perm_" + name).OnClick(onOpen)
+				button := ui.Button[string]
+				if required {
+					button = ui.PrimaryButton[string]
+				}
+				button("前往授权").Key("perm_" + name).OnClick(onOpen)
 			})
 		})
 	})
@@ -1364,6 +1413,12 @@ func formatKeycap(acc string) string {
 }
 
 func formatUpdateStatus(st *PrefsState) (title, subtitle string) {
+	if st.UpdateReady {
+		return "更新已就绪", "重启 PinGo 后生效，请先保存需要保留的贴图"
+	}
+	if st.Installing {
+		return "正在更新 PinGo", "请等待下载和签名校验完成"
+	}
 	if st.CheckingUpdates {
 		return "正在检查更新…", "正在连接 GitHub Releases"
 	}

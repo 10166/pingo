@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"errors"
 	"image"
 	"image/color"
 	"image/png"
@@ -1363,4 +1364,85 @@ func TestExportPrefsVisualCheck(t *testing.T) {
 	dump("prefs_light_updates", false, prefsTabUpdates)
 	dump("prefs_dark_general", true, prefsTabGeneral)
 	dump("prefs_dark_updates", true, prefsTabUpdates)
+}
+
+func TestPrefsInstallUpdate(t *testing.T) {
+	var installs, restarts int
+	var manual string
+	finish := make(chan struct{})
+	st := NewPrefsState(PrefsActions{
+		OpenURL: func(url string) error { manual = url; return nil },
+		InstallUpdate: func(version string, progress func(int)) error {
+			if version != "1.2.0" {
+				t.Errorf("wrong update version %s", version)
+			}
+			installs++
+			if installs == 1 {
+				return errors.New("校验失败")
+			}
+			progress(55)
+			<-finish
+			progress(100)
+			return nil
+		},
+		Restart: func() error {
+			restarts++
+			if restarts == 1 {
+				return errors.New("请先完成截图")
+			}
+			return nil
+		},
+	})
+	st.ActiveTab = prefsTabUpdates
+	st.UpdateInfo = &core.UpdateInfo{HasUpdate: true, LatestVersion: "1.2.0", DownloadURL: "https://example.com/manual"}
+	tester := ui.NewTester(func() { PrefsView(st, nil) }, 740, 540)
+	tester.Frame()
+	click := func(label string) {
+		t.Helper()
+		if err := tester.Click(label); err != nil {
+			t.Fatal(err)
+		}
+	}
+	wait := func(ready func() bool) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		for !ready() {
+			if time.Now().After(deadline) {
+				t.Fatal("update status did not change")
+			}
+			tester.Frame()
+			time.Sleep(time.Millisecond)
+		}
+	}
+	click("下载更新")
+	if manual != st.UpdateInfo.DownloadURL || installs != 0 {
+		t.Fatal("a release without an update package must use the manual download")
+	}
+	st.UpdateInfo.HasUpdatePackage = true
+	st.Touch()
+	tester.Frame()
+	click("下载并安装")
+	wait(func() bool { return !st.Installing })
+	if st.InstallError != "校验失败" || st.UpdateReady || restarts != 0 {
+		t.Fatal("failed install should be retryable without restarting")
+	}
+	click("下载并安装")
+	wait(func() bool { return st.InstallPercent == 55 })
+	if !st.Installing || st.UpdateReady {
+		t.Fatal("download progress did not leave install pending")
+	}
+	close(finish)
+	wait(func() bool { return st.UpdateReady })
+	if restarts != 0 || installs != 2 {
+		t.Fatal("update should wait for explicit restart")
+	}
+	click("重启完成更新")
+	if !st.UpdateReady || st.InstallError != "请先完成截图" {
+		t.Fatal("blocked restart should keep the staged update")
+	}
+	click("重启完成更新")
+	if restarts != 2 || installs != 2 {
+		t.Fatal("restart should not reinstall")
+	}
+	assertCleanGraph(t, tester)
 }

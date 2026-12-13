@@ -19,6 +19,10 @@ var appVersion = "1.1.3"
 var thirdPartyNotices string
 
 func main() {
+	// Packaged builds may override mygo.json's version at build time.
+	if version := mygo.App.Version(); version != "" {
+		appVersion = version
+	}
 	showNotices := flag.Bool("notices", false, "print bundled third-party notices and exit")
 	showVersion := flag.Bool("version", false, "print PinGo version and exit")
 	flag.Parse()

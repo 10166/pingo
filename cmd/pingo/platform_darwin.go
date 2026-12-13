@@ -3,10 +3,17 @@
 package main
 
 import (
+	_ "embed"
+
 	"github.com/10166/pingo/internal/macos"
 	"github.com/10166/pingo/internal/platform"
 	"github.com/egoist/mygo"
 )
+
+//go:embed permissionflow-NOTICE.md
+var permissionFlowNotice string
+
+func init() { thirdPartyNotices = permissionFlowNotice }
 
 // newPlatform initializes the ScreenCaptureKit / Vision / Accessibility bridges.
 func newPlatform() (*platform.Platform, error) {

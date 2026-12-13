@@ -182,18 +182,35 @@ func (u *UpdateChecker) Check(ctx context.Context) (*core.UpdateInfo, error) {
 
 	hasUpdate := latest != "" && CompareSemver(cur, latest) < 0
 	return &core.UpdateInfo{
-		CurrentVersion: cur,
-		LatestVersion:  latest,
-		TagName:        strings.TrimSpace(rel.TagName),
-		ReleaseName:    releaseName,
-		Notes:          strings.TrimSpace(rel.Body),
-		HTMLURL:        strings.TrimSpace(rel.HTMLURL),
-		DownloadURL:    downloadURL,
-		AssetName:      assetName,
-		PublishedAt:    rel.PublishedAt,
-		HasUpdate:      hasUpdate,
-		CheckedAt:      now,
+		CurrentVersion:   cur,
+		LatestVersion:    latest,
+		TagName:          strings.TrimSpace(rel.TagName),
+		ReleaseName:      releaseName,
+		Notes:            strings.TrimSpace(rel.Body),
+		HTMLURL:          strings.TrimSpace(rel.HTMLURL),
+		DownloadURL:      downloadURL,
+		AssetName:        assetName,
+		PublishedAt:      rel.PublishedAt,
+		HasUpdate:        hasUpdate,
+		HasUpdatePackage: hasUpdate && hasUpdatePackage(rel.Assets, latest, runtime.GOOS, runtime.GOARCH),
+		CheckedAt:        now,
 	}, nil
+}
+
+// Only offer in-place installation for releases containing both MyGo files
+// for this build. The installer independently verifies the archive signature.
+func hasUpdatePackage(assets []githubReleaseAsset, version, goos, arch string) bool {
+	target := goos + "-" + arch
+	var manifest, archive bool
+	for _, a := range assets {
+		switch a.Name {
+		case "update-" + target + ".json":
+			manifest = true
+		case "pingo-" + version + "-" + target + ".tar.gz":
+			archive = true
+		}
+	}
+	return manifest && archive
 }
 
 func selectReleaseAsset(assets []githubReleaseAsset, fallbackHTMLURL, goos, arch string) (name, url string) {

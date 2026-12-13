@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"context"
 	"image"
 
 	"github.com/10166/pingo/internal/core"
@@ -117,18 +118,20 @@ type HistoryActions struct {
 
 // PrefsActions defines callbacks used by the native preferences window.
 type PrefsActions struct {
-	OCRLanguages           func() ([]string, error)
-	LoadConfig             func() core.Config
-	SaveConfig             func(cfg core.Config) error
-	CheckHotkeyConflicts   func(hk core.HotkeyConfig) []string
-	CheckPermissions       func() core.PermissionStatus
-	RequestScreenRecording func() bool
-	OpenPermissionSettings func(kind string) error
-	IsLoginItemEnabled     func() (bool, error)
-	SetLoginItemEnabled    func(enabled bool) error
-	ChooseSaveDir          func(current string) (string, error)
-	OnAppearanceChange     func(mode core.AppearanceMode)
-	CheckUpdates           func() (*core.UpdateInfo, error)
-	OpenURL                func(url string) error
-	AppVersion             string
+	OCRLanguages         func() ([]string, error)
+	LoadConfig           func() core.Config
+	SaveConfig           func(cfg core.Config) error
+	CheckHotkeyConflicts func(hk core.HotkeyConfig) []string
+	CheckPermissions     func() core.PermissionStatus
+	GuidePermission      func(context.Context, string) error
+	AppBundle            string
+	Restart              func() error
+	IsLoginItemEnabled   func() (bool, error)
+	SetLoginItemEnabled  func(enabled bool) error
+	ChooseSaveDir        func(current string) (string, error)
+	OnAppearanceChange   func(mode core.AppearanceMode)
+	CheckUpdates         func() (*core.UpdateInfo, error)
+	InstallUpdate        func(version string, progress func(int)) error
+	OpenURL              func(url string) error
+	AppVersion           string
 }

@@ -4,6 +4,11 @@
   "identifier": "dev.pingo.app",
   "version": "1.1.3",
   "icon": "assets/icon.png",
+  "updates": {
+    "github": "10166/pingo",
+    "publicKey": "2/n5NZURhyg2LCI/jGBoNS8+cuJRUNxPesCXdqDILuc=",
+    "deltas": 0
+  },
   "windows": {
     "displayName": "PinGo",
     "installDirName": "PinGo"
@@ -15,6 +20,7 @@
     "minimumSystemVersion": "14.0",
     "dmgTitle": "PinGo",
     "infoPlist": {
+      "CFBundleDevelopmentRegion": "zh_CN",
       "LSUIElement": true,
       "NSHighResolutionCapable": true,
       "NSAccessibilityUsageDescription": "PinGo 需要辅助功能权限，用于在截图时自动识别窗口内的按钮、输入框和面板等 UI 控件边界。"

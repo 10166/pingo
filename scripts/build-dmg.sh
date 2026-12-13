@@ -6,8 +6,8 @@ export COPYFILE_DISABLE=1
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT_DIR"
 
-VERSION="${PINGO_VERSION:-1.1.3}"
-DMG_VERSION="${PINGO_DMG_VERSION:-1.1.3}"
+VERSION="${PINGO_VERSION:-$(plutil -extract version raw mygo.json)}"
+DMG_VERSION="${PINGO_DMG_VERSION:-$VERSION}"
 ARCH="${PINGO_ARCH:-arm64}"
 OUT_DIR="$ROOT_DIR/dist"
 APP_NAME="PinGo.app"
@@ -17,75 +17,25 @@ SIGN_IDENTITY="${APPLE_SIGN_IDENTITY:--}"
 
 STAGE_ROOT="$(mktemp -d)"
 trap 'rm -rf "$STAGE_ROOT"' EXIT
-APP_DIR="$STAGE_ROOT/$APP_NAME"
+TARGET="darwin-$ARCH"
+BUILD_DIR="$STAGE_ROOT/$TARGET"
+APP_DIR="$BUILD_DIR/$APP_NAME"
 DMG_STAGING="$STAGE_ROOT/dmg-staging"
 STAGE_DMG="$STAGE_ROOT/PinGo-v${DMG_VERSION}-${ARCH}.dmg"
 
 mkdir -p "$OUT_DIR"
 rm -rf "$OUT_APP_DIR" "$DMG_PATH"
 
-echo "==> [1/4] Building PinGo binary (CGO_ENABLED=0, darwin/${ARCH}, mygo_noinspector)..."
-CGO_ENABLED=0 GOOS=darwin GOARCH="$ARCH" go build \
-  -trimpath \
-  -tags mygo_noinspector \
-  -ldflags="-s -w -X github.com/egoist/mygo.production=1 -X main.appVersion=${VERSION}" \
-  -o "$OUT_DIR/pingo" \
-  ./cmd/pingo
-
-echo "==> [2/4] Assembling $APP_NAME bundle..."
-mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources"
-cp -X "$OUT_DIR/pingo" "$APP_DIR/Contents/MacOS/pingo"
-chmod +x "$APP_DIR/Contents/MacOS/pingo"
-
-if [[ -f "$ROOT_DIR/assets/AppIcon.icns" ]]; then
-  cp -X "$ROOT_DIR/assets/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
-fi
-
-cat > "$APP_DIR/Contents/Info.plist" <<EOF
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleDevelopmentRegion</key>
-  <string>zh_CN</string>
-  <key>CFBundleExecutable</key>
-  <string>pingo</string>
-  <key>CFBundleIconFile</key>
-  <string>AppIcon</string>
-  <key>CFBundleIdentifier</key>
-  <string>dev.pingo.app</string>
-  <key>CFBundleInfoDictionaryVersion</key>
-  <string>6.0</string>
-  <key>CFBundleName</key>
-  <string>PinGo</string>
-  <key>CFBundlePackageType</key>
-  <string>APPL</string>
-  <key>CFBundleShortVersionString</key>
-  <string>${VERSION}</string>
-  <key>CFBundleVersion</key>
-  <string>${VERSION}</string>
-  <key>LSMinimumSystemVersion</key>
-  <string>14.0</string>
-  <key>LSUIElement</key>
-  <true/>
-  <key>NSHighResolutionCapable</key>
-  <true/>
-  <key>NSAccessibilityUsageDescription</key>
-  <string>PinGo 需要辅助功能权限，用于在截图时自动识别窗口内的按钮、输入框和面板等 UI 控件边界。</string>
-</dict>
-</plist>
-EOF
-
-echo "==> [3/4] Signing $APP_NAME (identity: ${SIGN_IDENTITY})..."
-xattr -cr "$APP_DIR" 2>/dev/null || true
-if [[ "$SIGN_IDENTITY" == "-" ]]; then
-  codesign -s - --deep --force "$APP_DIR"
-else
-  codesign --deep --force --options runtime --timestamp -s "$SIGN_IDENTITY" "$APP_DIR"
-fi
+# The DMG and the signed update must contain the very same app bundle.
+# MyGo embeds the update public key, feed and startup rollback support.
+echo "==> Building PinGo $VERSION ($TARGET)..."
+CGO_ENABLED=0 go tool mygo build -platform "darwin/$ARCH" -version "$VERSION" \
+  -sign "$SIGN_IDENTITY" -skip-dmg -o "$STAGE_ROOT"
 codesign --verify --deep --strict "$APP_DIR"
 
-echo "==> [4/4] Creating styled DMG at $DMG_PATH..."
+cp -X "$APP_DIR/Contents/MacOS/PinGo" "$OUT_DIR/pingo"
+
+echo "==> Creating styled DMG at $DMG_PATH..."
 mkdir -p "$DMG_STAGING/.background"
 cp -R "$APP_DIR" "$DMG_STAGING/"
 ln -s /Applications "$DMG_STAGING/Applications"
@@ -140,4 +90,10 @@ if [[ "$SIGN_IDENTITY" != "-" && -n "${APPLE_NOTARY_PROFILE:-}" ]]; then
   xcrun stapler staple "$DMG_PATH"
 fi
 
+if [[ -n "${MYGO_UPDATER_PRIVATE_KEY:-}" ]]; then
+  mkdir -p "$OUT_DIR/$TARGET"
+  cp -X "$BUILD_DIR/pingo-$VERSION-$TARGET.tar.gz" "$BUILD_DIR/update-$TARGET.json" "$OUT_DIR/$TARGET/"
+else
+  echo "==> Local build only. No signed update generated (MYGO_UPDATER_PRIVATE_KEY unset)." >&2
+fi
 ls -lh "$DMG_PATH"

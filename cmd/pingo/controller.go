@@ -90,8 +90,9 @@ type AppController struct {
 	tray              *mygo.Tray
 	updater           *app.UpdateChecker
 	latestUpdate      *core.UpdateInfo
-	updateChecking    atomic.Bool
+	updateBusy        atomic.Bool
 	updateCancel      context.CancelFunc
+	installCancel     context.CancelFunc
 }
 
 func runOnUI(fn func()) {
@@ -200,11 +201,10 @@ func NewAppController(
 			}
 			return out
 		},
-		CheckPermissions:       ctrl.perms.Status,
-		RequestScreenRecording: ctrl.perms.RequestScreenRecording,
-		OpenPermissionSettings: ctrl.perms.OpenSettings,
-		IsLoginItemEnabled:     plat.LoginItem.IsEnabled,
-		SetLoginItemEnabled:    plat.LoginItem.SetEnabled,
+		CheckPermissions:    ctrl.perms.Status,
+		Restart:             ctrl.restartPinGo,
+		IsLoginItemEnabled:  plat.LoginItem.IsEnabled,
+		SetLoginItemEnabled: plat.LoginItem.SetEnabled,
 		ChooseSaveDir: func(current string) (string, error) {
 			paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 				Title:             "选择默认截图保存目录",
@@ -221,6 +221,13 @@ func NewAppController(
 		CheckUpdates:       ctrl.CheckUpdatesManual,
 		OpenURL:            mygo.Shell.OpenExternal,
 		AppVersion:         appVersion,
+	}
+	if runtime.GOOS == "darwin" {
+		prefsActions.AppBundle = runningAppBundle()
+		prefsActions.GuidePermission = ctrl.guidePermission
+	}
+	if canInstallUpdate() {
+		prefsActions.InstallUpdate = ctrl.installUpdate
 	}
 	if provider, ok := plat.OCR.(interface{ Languages() ([]string, error) }); ok {
 		prefsActions.OCRLanguages = provider.Languages
@@ -270,7 +277,15 @@ func (c *AppController) Start() {
 	c.setupAppMenu()
 	c.setupTray()
 	c.registerHotkeys(c.cfg.Hotkeys)
+	if runtime.GOOS == "darwin" {
+		c.showStartupPermissions()
+	}
 	c.startAutoUpdateLoop()
+	// A tray app may start successfully without showing a window.
+	mygo.Updater.ConfirmStart()
+	if version := mygo.Updater.RolledBack(); version != "" {
+		c.showToast("已恢复上一版本", "v"+version+" 启动失败，已回退", "warning")
+	}
 }
 
 func (c *AppController) setupAppMenu() {
@@ -362,10 +377,14 @@ func (c *AppController) Shutdown() {
 	c.stopFrameLocked()
 	uc := c.updateCancel
 	c.updateCancel = nil
+	if c.installCancel != nil {
+		c.installCancel()
+	}
 	c.mu.Unlock()
 	if uc != nil {
 		uc()
 	}
+	c.prefsWin.StopPermissionGuide()
 	c.cancelScrollCapture()
 	mygo.GlobalShortcut.UnregisterAll()
 	c.pinMgr.CloseAll()
@@ -586,12 +605,11 @@ func (c *AppController) BeginCapture(intent captureIntent) {
 		c.cancelScrollCapture()
 	}
 	if !c.perms.CanCapture() {
-		_ = c.perms.RequestScreenRecording()
-		c.showToast("需要屏幕录制权限", "请在系统设置中允许 PinGo 录制屏幕", "warning")
-		c.prefsWin.Open()
+		c.prefsWin.OpenPermissionGuide()
 		return
 	}
 
+	c.prefsWin.HidePermissionGuide()
 	if c.state.State() != app.StateIdle {
 		c.overlayCtrl.Dismiss()
 		c.state.ForceResetToIdle()
@@ -1625,13 +1643,13 @@ func (c *AppController) CheckUpdatesManual() (*core.UpdateInfo, error) {
 	if c.updater == nil {
 		return nil, errors.New("update checker unavailable")
 	}
-	if !c.updateChecking.CompareAndSwap(false, true) {
+	if !c.updateBusy.CompareAndSwap(false, true) {
 		c.mu.Lock()
 		latest := c.latestUpdate
 		c.mu.Unlock()
 		return latest, nil
 	}
-	defer c.updateChecking.Store(false)
+	defer c.updateBusy.Store(false)
 
 	if c.prefsWin != nil {
 		c.prefsWin.SetCheckingUpdates(true)
@@ -1658,10 +1676,10 @@ func (c *AppController) checkUpdatesAuto(ctx context.Context) (*core.UpdateInfo,
 	if !c.updater.ShouldAutoCheck(cfg.Update) {
 		return nil, false
 	}
-	if !c.updateChecking.CompareAndSwap(false, true) {
+	if !c.updateBusy.CompareAndSwap(false, true) {
 		return nil, false
 	}
-	defer c.updateChecking.Store(false)
+	defer c.updateBusy.Store(false)
 
 	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
@@ -1697,7 +1715,7 @@ func (c *AppController) applyUpdateInfo(info *core.UpdateInfo, notifyIfNew bool)
 			c.setupAppMenu()
 		}
 		if notifyIfNew && info.HasUpdate && info.TagName != cfgCopy.Update.SkippedTag {
-			c.showToast("发现新版本 "+info.TagName, "可在偏好设置中查看并下载更新", "info")
+			c.showToast("发现新版本 "+info.TagName, "打开偏好设置，查看更新内容和安装选项", "info")
 		}
 	})
 }

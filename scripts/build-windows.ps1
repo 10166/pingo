@@ -20,7 +20,12 @@ try {
         throw "Missing installer or executable"
     }
     Compress-Archive -LiteralPath $exe -DestinationPath $zip -Force
-    Get-Item -LiteralPath $installer,$exe,$zip | Select-Object FullName,Length
+    $files = @($installer, $exe, $zip)
+    if ($env:MYGO_UPDATER_PRIVATE_KEY) {
+        $files += Join-Path $out "update-windows-$Arch.json"
+        $files += Join-Path $out "pingo-$version-windows-$Arch.tar.gz"
+    }
+    Get-Item -LiteralPath $files | Select-Object FullName,Length
 } finally {
     $env:CGO_ENABLED = $oldCgo
     Pop-Location

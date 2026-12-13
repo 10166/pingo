@@ -210,3 +210,19 @@ func TestUpdateCheckerGitHubResponses(t *testing.T) {
 		t.Fatalf("mode 4 expected up-to-date on 404, got info=%+v err=%v", info, err)
 	}
 }
+
+func TestUpdatePackageRequiresMatchingReleaseAndTarget(t *testing.T) {
+	manifest := githubReleaseAsset{Name: "update-darwin-arm64.json"}
+	archive := githubReleaseAsset{Name: "pingo-1.2.0-darwin-arm64.tar.gz"}
+	assets := []githubReleaseAsset{archive, manifest}
+	if !hasUpdatePackage(assets, "1.2.0", "darwin", "arm64") {
+		t.Fatal("missing signed update option")
+	}
+	if hasUpdatePackage(assets[:1], "1.2.0", "darwin", "arm64") ||
+		hasUpdatePackage(assets[1:], "1.2.0", "darwin", "arm64") ||
+		hasUpdatePackage(assets, "1.2.1", "darwin", "arm64") ||
+		hasUpdatePackage(assets, "1.2.0", "darwin", "amd64") ||
+		hasUpdatePackage(assets, "1.2.0", "windows", "arm64") {
+		t.Fatal("incomplete, outdated or mismatched update offered for installation")
+	}
+}

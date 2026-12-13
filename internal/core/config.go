@@ -49,13 +49,14 @@ type UpdateConfig struct {
 
 // Config is the persistent user configuration stored locally.
 type Config struct {
-	Hotkeys        HotkeyConfig   `json:"hotkeys"`
-	Export         ExportConfig   `json:"export"`
-	History        HistoryConfig  `json:"history"`
-	Appearance     AppearanceMode `json:"appearance"`
-	Update         UpdateConfig   `json:"update"`
-	LaunchAtLogin  bool           `json:"launch_at_login"`
-	AutoCopyOnDone bool           `json:"auto_copy_on_done"`
+	Hotkeys             HotkeyConfig   `json:"hotkeys"`
+	Export              ExportConfig   `json:"export"`
+	History             HistoryConfig  `json:"history"`
+	Appearance          AppearanceMode `json:"appearance"`
+	Update              UpdateConfig   `json:"update"`
+	LaunchAtLogin       bool           `json:"launch_at_login"`
+	AutoCopyOnDone      bool           `json:"auto_copy_on_done"`
+	PermissionGuideSeen bool           `json:"permission_guide_seen,omitempty"`
 }
 
 // DefaultConfig returns the PRD v1.2 default preferences.

@@ -76,7 +76,7 @@ otool-check: build-prod
 	fi
 
 dmg:
-	./scripts/build-dmg.sh
+	zsh ./scripts/build-dmg.sh
 
 verify: check-constraints vet test build otool-check
 	@echo "==> PinGo verify succeeded."

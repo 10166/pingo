@@ -149,6 +149,13 @@ func (c *SCKCapturer) RefreshDisplays(ctx context.Context) error {
 	}
 	c.mu.Unlock()
 
+	// Warming up or changing displays must not trigger a system prompt
+	// before the user has seen the permission guide. A cache miss retries
+	// this refresh on the first capture after authorization.
+	if !cgPreflightScreenCaptureAccess() {
+		return nil
+	}
+
 	// Step 2: Query SCShareableContent asynchronously and build per-display SCContentFilter cache.
 	scCls := class("SCShareableContent")
 	filterCls := class("SCContentFilter")
