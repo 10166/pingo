@@ -77,7 +77,7 @@ func NewPrefsState(actions PrefsActions) *PrefsState {
 	}
 	ver := strings.TrimSpace(actions.AppVersion)
 	if ver == "" {
-		ver = "1.1.0"
+		ver = "1.1.1"
 	}
 	st := &PrefsState{
 		Config:          cfg,
@@ -584,7 +584,7 @@ func PrefsView(st *PrefsState, onClose func()) {
 
 				ver := st.AppVersion
 				if ver == "" {
-					ver = "1.1.0"
+					ver = "1.1.1"
 				}
 				ui.Row().Style(style.Padding(0, 10), style.Align(style.Center)).Children(func() {
 					ui.Textf("PinGo v%s", ver).Style(style.FontSize(11), style.TextColor(pal.TextMuted))
@@ -1021,7 +1021,7 @@ func prefsUpdatesPane(st *PrefsState, pal prefsThemePalette, icons *prefsIconSet
 	c := ui.Current()
 	ver := st.AppVersion
 	if ver == "" {
-		ver = "1.1.0"
+		ver = "1.1.1"
 	}
 
 	// Identity header card
