@@ -14,7 +14,7 @@ import (
 	"github.com/egoist/mygo"
 )
 
-var appVersion = "1.1.3"
+var appVersion = "1.2.0"
 
 var thirdPartyNotices string
 

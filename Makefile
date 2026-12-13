@@ -17,7 +17,7 @@ GO ?= go
 # given, as in GOOS=darwin GOARCH=arm64 make build.
 GOOS_TARGET ?= $(shell $(GO) env GOOS)
 GOARCH_TARGET ?= $(shell $(GO) env GOARCH)
-VERSION ?= 1.1.3
+VERSION ?= 1.2.0
 BINARY := dist/pingo
 LDFLAGS := -s -w -X main.appVersion=$(VERSION)
 ifeq ($(GOOS_TARGET),windows)
