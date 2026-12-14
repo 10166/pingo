@@ -55,7 +55,7 @@ PinGo 是适用于 macOS 14+ 和 Windows 10（2004 及以上）/ 11 x64 的截�
 
 ### Windows 安装与便携版
 
-从 [GitHub Releases](https://github.com/10166/pingo/releases) 选择对应版本。以 1.2.1 为例，运行 `pingo-setup-1.2.1-amd64.exe` 安装到当前用户，或解压 `PinGo-v1.2.1-windows-amd64.zip` 后运行 `PinGo.exe`。切换版本前从托盘退出旧版，避免占用全局快捷键。便携版也会在用户配置目录保存设置。
+从 [GitHub Releases](https://github.com/10166/pingo/releases) 选择对应版本。以 1.2.2 为例，运行 `pingo-setup-1.2.2-amd64.exe` 安装到当前用户，或解压 `PinGo-v1.2.2-windows-amd64.zip` 后运行 `PinGo.exe`。切换版本前从托盘退出旧版，避免占用全局快捷键。便携版也会在用户配置目录保存设置。
 
 Windows 构建未签名，SmartScreen 可能提示未知发布者。请核实来源和文件名，来源不明时取消运行。
 
@@ -178,7 +178,7 @@ make verify
 # 全量约束检查（零 CGO / 零 WebView）+ go vet + 单元测试 + 编译 + otool 动态库检查
 make verify
 
-# 构建 PinGo.app 与 styled DMG 安装包（输出至 dist/PinGo-v1.2.1-arm64.dmg）
+# 构建 PinGo.app 与 styled DMG 安装包（输出至 dist/PinGo-v1.2.2-arm64.dmg）
 make dmg
 ```
 
