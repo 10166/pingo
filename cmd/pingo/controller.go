@@ -1404,13 +1404,11 @@ func (c *AppController) handleStartScroll(rect core.LogicalRect) {
 		c.stopScrollLoop()
 	}
 	interval := 120 * time.Millisecond
-	var opts []stitch.Option
 	if runtime.GOOS == "windows" {
 		interval = 40 * time.Millisecond
-		opts = append(opts, stitch.WithEdgeRetry(int(math.Ceil(20*disp.Scale))))
 	}
 	c.scrollMu.Lock()
-	c.stitcher = stitch.NewRollingStitcher(opts...)
+	c.stitcher = stitch.NewRollingStitcher(stitch.WithEdgeRetry(int(math.Ceil(20 * disp.Scale))))
 	c.stitcher.Reset(globalRect)
 	c.scrollMu.Unlock()
 	c.scrollPaused.Store(false)
@@ -1455,12 +1453,7 @@ func (c *AppController) handleStartScroll(rect core.LogicalRect) {
 				frames := c.stitcher.FrameCount()
 				var prev *image.NRGBA
 				if added > 0 {
-					if runtime.GOOS == "windows" {
-						prev, w, h = c.stitcher.Thumbnail(384, 768)
-					} else {
-						prev = c.stitcher.Preview()
-						w, h = prev.Bounds().Dx(), prev.Bounds().Dy()
-					}
+					prev, w, h = c.stitcher.Thumbnail(384, 768)
 				}
 				c.scrollMu.Unlock()
 				warning := ""

@@ -1505,3 +1505,44 @@ func TestPrefsInstallUpdate(t *testing.T) {
 	}
 	assertCleanGraph(t, tester)
 }
+
+func TestOversizedPinZoomAndDrag(t *testing.T) {
+	// A 20x20 square in the middle of a very long image should still be
+	// square when zoomed to 500%, with both axes extending off screen.
+	img := image.NewNRGBA(image.Rect(0, 0, 180, 4000))
+	for y := 1990; y < 2010; y++ {
+		for x := 80; x < 100; x++ {
+			img.SetNRGBA(x, y, color.NRGBA{R: 255, A: 255})
+		}
+	}
+	st := NewPinItemState(core.PinSpec{Image: img, ScreenRect: core.LogicalRect{X: 10, Y: -1850, W: 180, H: 4000}})
+	defer st.Release()
+	st.desktop = core.LogicalRect{X: -100, W: 400, H: 300}
+	tester := ui.NewTester(func() { PinView(st, PinActions{}, nil) }, 400, 300)
+	tester.Frame()
+	for _, x := range []float32{90, 180, 200} {
+		tester.Pinch(ui.Point{X: x, Y: 150}, 2)
+		tester.Frame()
+	}
+	if got := st.Spec.ScreenRect; got != (core.LogicalRect{X: -350, Y: -9850, W: 900, H: 20000}) {
+		t.Fatalf("pin moved off anchor: %+v", got)
+	}
+	checkSquare := func(cy int) {
+		t.Helper()
+		render := tester.Image()
+		for _, pt := range []image.Point{{200, cy}, {151, cy}, {249, cy}, {200, cy - 49}, {200, cy + 49}, {145, cy}, {255, cy}, {200, cy - 55}, {200, cy + 55}} {
+			inside := pt.In(image.Rect(150, cy-50, 250, cy+50))
+			if red := render.RGBAAt(pt.X, pt.Y).R; (red > 128) != inside {
+				t.Fatalf("wrong square at %v: red=%d, inside=%v", pt, red, inside)
+			}
+		}
+	}
+	checkSquare(150)
+	tester.Drag(ui.Point{X: 200, Y: 150}, ui.Point{X: 200, Y: 190})
+	tester.Frame()
+	checkSquare(190)
+	tester.Pinch(ui.Point{X: 200, Y: 190}, 0.5)
+	if got := st.Spec.ScreenRect; got.Y+2000*st.Spec.Scale != 190 || got.X+90*st.Spec.Scale != 100 || st.Spec.Scale != 2.5 {
+		t.Fatalf("zoom after pan lost anchor: %+v", got)
+	}
+}

@@ -610,3 +610,122 @@ func TestScrollThumbnail(t *testing.T) {
 		}
 	}
 }
+
+func TestBrowserWindowScroll(t *testing.T) {
+	const w, h, left, right = 780, 520, 236, 96
+	const pageW = w - left - right
+	doc := makeSyntheticDocument(pageW, 1500)
+	for _, tc := range []struct {
+		name        string
+		top, bottom int
+	}{
+		{"sidebars", 92, 28},
+		{"large toolbar", 250, 28},
+		{"docked tools", 92, 248},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewRollingStitcher(WithEdgeRetry(20))
+			defer s.Release()
+			bodyH := h - tc.top - tc.bottom
+			// Draw a browser with static controls on either side, and a
+			// scroller offset from the origin of a larger desktop bitmap.
+			window := func(scroll int) *image.NRGBA {
+				f := image.NewNRGBA(image.Rect(0, 0, w+30, h+20)).SubImage(image.Rect(12, 8, 12+w, 8+h)).(*image.NRGBA)
+				for y := range h {
+					for x := range w {
+						v := byte(40)
+						switch {
+						case y < tc.top:
+							v = byte(80 + y%124)
+						case y >= h-tc.bottom:
+							v = byte(100 + y%128)
+						case x >= left && x < w-right:
+							continue
+						case y < h-tc.bottom-10 && y%30 < 14:
+							v = byte(255 - y%80)
+						}
+						f.SetNRGBA(12+x, 8+y, color.NRGBA{R: v, G: v, B: v, A: 255})
+					}
+				}
+				for y := range bodyH {
+					off := f.PixOffset(12+left, 8+tc.top+y)
+					copy(f.Pix[off:off+pageW*4], doc.Pix[(scroll+y)*doc.Stride:])
+				}
+				return f
+			}
+			first := window(0)
+			if _, err := s.PushFrame(first); err != nil {
+				t.Fatal(err)
+			}
+			prev := 0
+			for _, scroll := range []int{52, 113, 113, 190, 265} {
+				n, err := s.PushFrame(window(scroll))
+				if err != nil || n != scroll-prev {
+					t.Fatalf("scroll %d: got %d, %v", scroll, n, err)
+				}
+				prev = scroll
+			}
+			out, err := s.Finalize()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if out.Bounds() != image.Rect(0, 0, w, h+prev) {
+				t.Fatalf("result bounds %v", out.Bounds())
+			}
+			for y := range h + prev {
+				for x := range w {
+					// Sidebar controls stay in place, footer moves to the end.
+					srcY := y
+					if y >= h-tc.bottom {
+						srcY = max(h-tc.bottom-1, y-prev)
+					}
+					want := first.NRGBAAt(12+x, 8+srcY)
+					if x >= left && x < w-right && y >= tc.top && y < h+prev-tc.bottom {
+						want = doc.NRGBAAt(x-left, y-tc.top)
+					}
+					if got := out.NRGBAAt(x, y); got != want {
+						t.Fatalf("pixel (%d,%d): got %v, want %v", x, y, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestBrowserInternalScrollbar(t *testing.T) {
+	const w, h = 600, 340
+	doc := makeSyntheticDocument(w, 900)
+	window := func(offset, thumb int) *image.NRGBA {
+		frame := renderViewport(doc, offset, w, h, 50, 30)
+		for y := 50; y < h-30; y++ {
+			for x := 0; x < w; x++ {
+				switch {
+				case x < 112 || x >= 480:
+					frame.SetNRGBA(x, y, color.NRGBA{G: byte(y), A: 255})
+				case x >= 460:
+					v := byte(245)
+					if y >= thumb && y < thumb+110 {
+						v = 10
+					}
+					frame.SetNRGBA(x, y, color.NRGBA{R: v, G: v, B: v, A: 255})
+				}
+			}
+		}
+		return frame
+	}
+	s := NewRollingStitcher(WithEdgeRetry(20))
+	defer s.Release()
+	for _, tc := range []struct{ offset, thumb, added int }{{0, 50, h}, {0, 100, 0}, {75, 110, 75}, {150, 160, 75}} {
+		if n, err := s.PushFrame(window(tc.offset, tc.thumb)); err != nil || n != tc.added {
+			t.Fatalf("%+v: added %d, %v", tc, n, err)
+		}
+	}
+	out := s.Preview()
+	for y := 0; y < h-80+150; y++ {
+		o := (y + 50) * out.Stride
+		d := y * doc.Stride
+		if !bytes.Equal(out.Pix[o+112*4:o+460*4], doc.Pix[d+112*4:d+460*4]) {
+			t.Fatalf("page seam at %d", y)
+		}
+	}
+}

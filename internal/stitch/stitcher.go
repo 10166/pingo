@@ -135,11 +135,12 @@ type RollingStitcher struct {
 	outPix    []byte // confirmed header + body strips (width * outRows * 4)
 	footerPix []byte // latest sticky footer rows (width * stickyBot * 4)
 
-	prevSigs []rowSig
-	currSigs []rowSig
-	active   []int
-	fwdCands []shiftCand
-	revCands []shiftCand
+	sigLeft, sigRight int // column range covered by prevSigs
+	prevSigs          []rowSig
+	currSigs          []rowSig
+	active            []int
+	fwdCands          []shiftCand
+	revCands          []shiftCand
 }
 
 // NewRollingStitcher constructs a new RollingStitcher with the given options.
@@ -193,6 +194,7 @@ func (s *RollingStitcher) Release() {
 	s.prevPix = nil
 	s.outPix = nil
 	s.footerPix = nil
+	s.sigLeft, s.sigRight = 0, 0
 	s.prevSigs = nil
 	s.currSigs = nil
 	s.active = nil
@@ -235,7 +237,6 @@ func (s *RollingStitcher) PushFrame(frame *image.NRGBA) (int, error) {
 
 		s.prevSigs = make([]rowSig, h)
 		s.currSigs = make([]rowSig, h)
-		computeRowSigs(s.prevPix, s.rowBytes, w, h, s.prevSigs)
 
 		s.frameCount = 1
 		return h, nil
@@ -245,36 +246,25 @@ func (s *RollingStitcher) PushFrame(frame *image.NRGBA) (int, error) {
 		return 0, ErrSizeMismatch
 	}
 
-	// Compute signatures for the incoming frame without copying its pixels yet.
-	computeRowSigsFromImage(frame, s.currSigs)
-
-	// Detect unchanged top and bottom rows between prevPix and incoming frame.
-	topSame, botSame := s.detectStickyBounds(frame)
-	if topSame == h {
-		// Entire frame is identical to previous frame; no scroll happened.
+	// A whole window can include a sidebar, browser chrome and docked
+	// tools. Use only moving content to estimate the scroll distance.
+	body := s.changedRegion(frame, 0, w)
+	// A scrollbar thumb moving or fading on its own is not a scroll.
+	if body.Empty() || body.Dx() <= min(s.opts.edgeInset, w/12) {
 		return 0, nil
 	}
-
-	bodyTop := topSame
-	bodyBot := h - botSame
-	dy, err := s.findShift(frame, bodyTop, bodyBot)
-	if inset := min(s.opts.edgeInset, w/12); err == ErrNoOverlap && inset > 0 {
-		// Recompute sticky rows too: a changing scrollbar can mask a fixed footer.
-		inner := bounds
-		inner.Min.X += inset
-		inner.Max.X -= inset
-		view := frame.SubImage(inner).(*image.NRGBA)
-		retry := RollingStitcher{opts: s.opts, width: inner.Dx(), height: h, rowBytes: s.rowBytes,
-			prevPix: s.prevPix[inset*4:], prevSigs: make([]rowSig, h), currSigs: make([]rowSig, h)}
-		computeRowSigs(retry.prevPix, retry.rowBytes, retry.width, h, retry.prevSigs)
-		computeRowSigsFromImage(view, retry.currSigs)
-		topSame, botSame = retry.detectStickyBounds(view)
-		if topSame == h {
+	dy, err := s.matchRegion(frame, body)
+	if inset := min(s.opts.edgeInset, body.Dx()/12); err == ErrNoOverlap && inset > 0 {
+		// Scrollbars may sit inside the selection, next to a fixed sidebar.
+		inner := s.changedRegion(frame, body.Min.X+inset, body.Max.X-inset)
+		if inner.Empty() {
 			return 0, nil
 		}
-		bodyTop, bodyBot = topSame, h-botSame
-		dy, err = retry.findShift(view, bodyTop, bodyBot)
+		dy, err = s.matchRegion(frame, inner)
+		body.Min.Y, body.Max.Y = inner.Min.Y, inner.Max.Y
 	}
+	topSame, bodyBot := body.Min.Y, body.Max.Y
+	botSame := h - bodyBot
 	if err != nil {
 		return 0, err
 	}
@@ -308,6 +298,16 @@ func (s *RollingStitcher) PushFrame(frame *image.NRGBA) (int, error) {
 	// Append the dy newly revealed rows immediately above the sticky footer.
 	appendStartRow := bodyBot - dy
 	appendNRGBARows(&s.outPix, frame, appendStartRow, dy, s.rowBytes)
+	// Keep fixed controls once at their original position. Extend the
+	// bottom edge of each static margin through the new rows.
+	if body.Min.X > 0 || body.Max.X < w {
+		left, right := body.Min.X*4, body.Max.X*4
+		edge := currRowSlice(frame, bounds, bodyBot-1, s.rowBytes)
+		for i := len(s.outPix) - dy*s.rowBytes; i < len(s.outPix); i += s.rowBytes {
+			copy(s.outPix[i:i+left], edge[:left])
+			copy(s.outPix[i+right:i+s.rowBytes], edge[right:])
+		}
+	}
 
 	// Update sticky header/footer metadata and latest footer buffer.
 	s.stickyTop = topSame
@@ -410,59 +410,68 @@ func (s *RollingStitcher) effectiveMinOverlap(bodyH int) int {
 	return minOv
 }
 
-func (s *RollingStitcher) detectStickyBounds(curr *image.NRGBA) (topSame, botSame int) {
-	h := s.height
-	w := s.width
-	tol := s.opts.stickyTol
-	b := curr.Bounds()
+// changedRegion returns frame-relative coordinates. Scan only the margins
+// outside the changes found so far when locating the two vertical edges.
+func (s *RollingStitcher) changedRegion(curr *image.NRGBA, x0, x1 int) image.Rectangle {
+	b, tol := curr.Bounds(), s.opts.stickyTol
+	same := func(y int) bool {
+		prev := s.prevPix[y*s.rowBytes+x0*4 : y*s.rowBytes+x1*4]
+		row := currRowSlice(curr, b, y, s.rowBytes)[x0*4 : x1*4]
+		return rowsSimilar(prev, row, x1-x0, tol)
+	}
+	top, bot := 0, s.height
+	for top < bot && same(top) {
+		top++
+	}
+	if top == bot {
+		return image.Rectangle{}
+	}
+	for bot > top && same(bot-1) {
+		bot--
+	}
 
-	// Check if entire frame matches identically first.
-	allEqual := true
-	for y := 0; y < h; y++ {
-		if !rowsSimilar(s.prevPix[y*s.rowBytes:y*s.rowBytes+w*4], currRowSlice(curr, b, y, w*4), w, tol) {
-			allEqual = false
-			topSame = y
-			break
+	// A tiny change (e.g. a caret) needs surrounding context for the
+	// stationary-frame test. Don't limit real fixed bars to a percentage.
+	if bot-top < 2*s.effectiveMinOverlap(s.height) {
+		return image.Rect(x0, min(top, s.height*2/5), x1, max(bot, s.height-s.height*2/5))
+	}
+	left, right := x1, x0
+	for y := top; y < bot && (left > x0 || right < x1); y++ {
+		prev := s.prevPix[y*s.rowBytes : (y+1)*s.rowBytes]
+		row := currRowSlice(curr, b, y, s.rowBytes)
+		for x := x0; x < left; x++ {
+			if !rowsSimilar(prev[x*4:], row[x*4:], 1, tol) {
+				left = x
+				break
+			}
+		}
+		for x := x1 - 1; x >= right; x-- {
+			if !rowsSimilar(prev[x*4:], row[x*4:], 1, tol) {
+				right = x + 1
+				break
+			}
 		}
 	}
-	if allEqual {
-		return h, 0
-	}
+	return image.Rect(left, top, right, bot)
+}
 
-	minBody := s.effectiveMinOverlap(h) * 2
-	if minBody > h/2 {
-		minBody = h / 2
+// Compare a horizontal slice without packing either image or altering the
+// full-width pixels kept for export. Reuse signatures while the edges hold.
+func (s *RollingStitcher) matchRegion(frame *image.NRGBA, body image.Rectangle) (int, error) {
+	b := frame.Bounds()
+	b.Min.X, b.Max.X = b.Min.X+body.Min.X, b.Min.X+body.Max.X
+	curr := frame.SubImage(b).(*image.NRGBA)
+	view := *s
+	view.width = body.Dx()
+	view.prevPix = s.prevPix[body.Min.X*4:]
+	if s.sigLeft != body.Min.X || s.sigRight != body.Max.X {
+		computeRowSigs(view.prevPix, s.rowBytes, view.width, s.height, s.prevSigs)
+		s.sigLeft, s.sigRight = body.Min.X, body.Max.X
 	}
-	if minBody < 4 && h >= 4 {
-		minBody = 4
-	}
-	maxEach := (h * 40) / 100
-	if maxEach > h-minBody {
-		maxEach = h - minBody
-	}
-	if maxEach < 0 {
-		maxEach = 0
-	}
-	if topSame > maxEach {
-		topSame = maxEach
-	}
-
-	maxBot := maxEach
-	if h-minBody-topSame < maxBot {
-		maxBot = h - minBody - topSame
-	}
-	if maxBot < 0 {
-		maxBot = 0
-	}
-
-	for i := 0; i < maxBot; i++ {
-		y := h - 1 - i
-		if !rowsSimilar(s.prevPix[y*s.rowBytes:y*s.rowBytes+w*4], currRowSlice(curr, b, y, w*4), w, tol) {
-			break
-		}
-		botSame++
-	}
-	return topSame, botSame
+	computeRowSigsFromImage(curr, s.currSigs)
+	dy, err := view.findShift(curr, body.Min.Y, body.Max.Y)
+	s.active, s.fwdCands, s.revCands = view.active, view.fwdCands, view.revCands
+	return dy, err
 }
 
 func (s *RollingStitcher) findShift(curr *image.NRGBA, bodyTop, bodyBot int) (int, error) {

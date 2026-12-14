@@ -22,7 +22,7 @@ func alignPinPixels(st *PinItemState) {
 	if st.Bitmap == nil || st.Spec.Collapsed || st.Spec.Scale != 1 {
 		return
 	}
-	b := effectivePinBounds(st)
+	b := pinViewport(st)
 	w, h := st.Bitmap.Size()
 	if st.Spec.RotationDeg%180 != 0 {
 		w, h = h, w

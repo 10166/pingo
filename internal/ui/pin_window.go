@@ -17,17 +17,19 @@ import (
 
 // PinItemState holds runtime UI & GPU state for a single floating Pixel Pin window.
 type PinItemState struct {
-	Spec         core.PinSpec
-	restoreImage func() *image.NRGBA
-	BaseSize     core.LogicalSize
-	Bitmap       *ui.Bitmap
-	win          *mygo.Window
-	ShowBadge    bool
-	BadgeText    string
-	BadgeSeq     uint64
-	Dragging     bool
-	DragStartX   float64
-	DragStartY   float64
+	Spec           core.PinSpec
+	restoreImage   func() *image.NRGBA
+	BaseSize       core.LogicalSize
+	Bitmap         *ui.Bitmap
+	win            *mygo.Window
+	desktop        core.LogicalRect
+	collapseOffset core.LogicalPoint
+	ShowBadge      bool
+	BadgeText      string
+	BadgeSeq       uint64
+	Dragging       bool
+	DragStartX     float64
+	DragStartY     float64
 
 	// On-demand In-Pin Live Text OCR state (never pre-run on creation).
 	OCRResult       *core.OCRResult
@@ -87,6 +89,7 @@ func (st *PinItemState) Release() {
 		return
 	}
 	st.stopOCR()
+	st.BadgeSeq++
 	if st.Bitmap != nil {
 		st.Bitmap.ReleasePixels()
 		st.Bitmap = nil
@@ -185,7 +188,8 @@ func (pm *PinManager) CreatePin(spec core.PinSpec) (*PinItemState, error) {
 		return st, nil
 	}
 
-	bounds := effectivePinBounds(st)
+	st.desktop = pinDesktop()
+	bounds := pinViewport(st)
 	win := mygo.NewWindow(mygo.WindowOptions{
 		Title:     "PinGo Pin " + spec.ID,
 		X:         int(math.Round(bounds.X)),
@@ -193,8 +197,8 @@ func (pm *PinManager) CreatePin(spec core.PinSpec) (*PinItemState, error) {
 		Width:     max(1, int(math.Round(bounds.W))),
 		Height:    max(1, int(math.Round(bounds.H))),
 		Frameless: true,
-		// A Windows sizing frame takes space from the bitmap even when frameless.
-		DisableResize:     isWindows,
+		// The pin owns its aspect ratio, including during native resizing.
+		DisableResize:     true,
 		Transparent:       true,
 		Panel:             true,
 		Hidden:            hidden,
@@ -221,6 +225,12 @@ func (pm *PinManager) CreatePin(spec core.PinSpec) (*PinItemState, error) {
 	})
 
 	st.win = win
+	configurePinPanel(st)
+	win.OnClosed(mygo.Screen.OnDisplaysChanged(func() {
+		st.desktop = pinDesktop()
+		syncPinWindowBounds(st)
+		st.Touch()
+	}))
 	alignPinPixels(st)
 	if !hidden {
 		win.ShowInactive()
@@ -339,12 +349,12 @@ func PinView(st *PinItemState, actions PinActions, onClose func()) {
 	compactPin(st)
 	c.Root().Style(s.Background(s.Transparent))
 
-	// The pin's size is the window's, which zoom and collapsing set.
+	// Keyboard zoom anchors at the center of the visible window.
 	winSize := func() (w, h float32) {
 		size := c.Size().Get()
 		w, h = size.Width, size.Height
 		if w <= 0 || h <= 0 {
-			b := effectivePinBounds(st)
+			b := pinViewport(st)
 			w, h = float32(b.W), float32(b.H)
 		}
 		if w <= 0 {
@@ -421,7 +431,7 @@ func PinView(st *PinItemState, actions PinActions, onClose func()) {
 	root.Children(func() {
 		canvas := ui.Box().
 			Style(s.Position(s.Absolute), s.Left(0), s.Top(0), s.Width(s.Fill), s.Height(s.Fill), s.Cursor(st.cursor)).
-			OnPointer(func(ev ui.PointerEvent) { handlePinPointer(st, actions, ev, winSize) }).
+			OnPointer(func(ev ui.PointerEvent) { handlePinPointer(st, actions, ev) }).
 			OnPinch(func(p ui.Pinch) { handlePinPinch(st, p) }).
 			OnScroll(func(ev ui.ScrollEvent) bool {
 				return handlePinScroll(st, ev, core.LogicalPoint{X: float64(ev.X), Y: float64(ev.Y)})
@@ -481,8 +491,9 @@ func PinView(st *PinItemState, actions PinActions, onClose func()) {
 // handlePinPointer runs the press, drag and release logic of the pin canvas: a
 // double click collapses or restores it, a press in the OCR mode selects text,
 // and otherwise a drag moves the window.
-func handlePinPointer(st *PinItemState, actions PinActions, ev ui.PointerEvent, winSize func() (float32, float32)) {
-	pt := core.LogicalPoint{X: float64(ev.X), Y: float64(ev.Y)}
+func handlePinPointer(st *PinItemState, actions PinActions, ev ui.PointerEvent) {
+	local := core.LogicalPoint{X: float64(ev.X), Y: float64(ev.Y)}
+	pt := pinContentPoint(st, local)
 
 	switch ev.Kind {
 	case ui.PointerPress:
@@ -490,6 +501,14 @@ func handlePinPointer(st *PinItemState, actions PinActions, ev ui.PointerEvent, 
 			return
 		}
 		if ev.Clicks >= 2 {
+			if st.Spec.Collapsed {
+				st.Spec.ScreenRect.X -= st.collapseOffset.X
+				st.Spec.ScreenRect.Y -= st.collapseOffset.Y
+			} else {
+				v := pinViewport(st)
+				st.collapseOffset = core.LogicalPoint{X: v.X - st.Spec.ScreenRect.X, Y: v.Y - st.Spec.ScreenRect.Y}
+				st.Spec.ScreenRect.X, st.Spec.ScreenRect.Y = v.X, v.Y
+			}
 			st.Spec.Collapsed = !st.Spec.Collapsed
 			syncPinWindowBounds(st)
 			st.Touch()
@@ -499,8 +518,8 @@ func handlePinPointer(st *PinItemState, actions PinActions, ev ui.PointerEvent, 
 			st.OCRSelecting = true
 			st.OCRDragStart = pt
 			st.OCRDragEnd = pt
-			w, h := winSize()
-			updatePinOCRSelection(st, actions, core.LogicalSize{W: float64(w), H: float64(h)})
+			b := effectivePinBounds(st)
+			updatePinOCRSelection(st, actions, core.LogicalSize{W: b.W, H: b.H})
 			st.Touch()
 			return
 		}
@@ -510,8 +529,8 @@ func handlePinPointer(st *PinItemState, actions PinActions, ev ui.PointerEvent, 
 	case ui.PointerMove:
 		if st.OCRSelecting {
 			st.OCRDragEnd = pt
-			w, h := winSize()
-			updatePinOCRSelection(st, actions, core.LogicalSize{W: float64(w), H: float64(h)})
+			b := effectivePinBounds(st)
+			updatePinOCRSelection(st, actions, core.LogicalSize{W: b.W, H: b.H})
 			st.Touch()
 			return
 		}
@@ -519,9 +538,13 @@ func handlePinPointer(st *PinItemState, actions PinActions, ev ui.PointerEvent, 
 			st.Spec.ScreenRect.X += pt.X - st.DragStartX
 			st.Spec.ScreenRect.Y += pt.Y - st.DragStartY
 			if st.win != nil && !st.win.IsDestroyed() {
-				b := effectivePinBounds(st)
-				st.win.SetPosition(int(math.Round(b.X)), int(math.Round(b.Y)))
+				v := pinViewport(st)
+				st.win.SetPosition(int(math.Round(v.X)), int(math.Round(v.Y)))
 				alignPinPixels(st)
+			}
+			// A large image may slide inside a stationary native window.
+			if pt != pinContentPoint(st, local) {
+				st.canvas.Repaint()
 			}
 		}
 	case ui.PointerRelease, ui.PointerCancel:
@@ -532,7 +555,7 @@ func handlePinPointer(st *PinItemState, actions PinActions, ev ui.PointerEvent, 
 
 // handlePinPinch zooms the pin by a trackpad pinch around the fingers.
 func handlePinPinch(st *PinItemState, p ui.Pinch) {
-	if st.Spec.Collapsed {
+	if st.Spec.Collapsed || st.Spec.ClickThrough {
 		return
 	}
 	scale := float64(p.Scale)
@@ -599,13 +622,14 @@ func applyCursorCenteredZoom(st *PinItemState, newScale float64, cursorLocal cor
 		st.Touch()
 		return
 	}
+	cursorLocal = pinContentPoint(st, cursorLocal)
 	oldBounds := effectivePinBounds(st)
 	st.Spec.Scale = newScale
 	st.Spec.ScreenRect.W = st.BaseSize.W * newScale
 	st.Spec.ScreenRect.H = st.BaseSize.H * newScale
 	newBounds := effectivePinBounds(st)
-	ratioX := newBounds.W / maxFloat(1, oldBounds.W)
-	ratioY := newBounds.H / maxFloat(1, oldBounds.H)
+	ratioX := newBounds.W / oldBounds.W
+	ratioY := newBounds.H / oldBounds.H
 	st.Spec.ScreenRect.X += cursorLocal.X * (1.0 - ratioX)
 	st.Spec.ScreenRect.Y += cursorLocal.Y * (1.0 - ratioY)
 	st.ShowBadge = true
@@ -636,7 +660,7 @@ func syncPinWindowBounds(st *PinItemState) {
 	if st.win == nil || st.win.IsDestroyed() {
 		return
 	}
-	b := effectivePinBounds(st)
+	b := pinViewport(st)
 	st.win.SetBounds(mygo.Rectangle{
 		X:      int(math.Round(b.X)),
 		Y:      int(math.Round(b.Y)),
@@ -644,6 +668,40 @@ func syncPinWindowBounds(st *PinItemState) {
 		Height: max(1, int(math.Round(b.H))),
 	})
 	alignPinPixels(st)
+}
+
+func pinDesktop() (desktop core.LogicalRect) {
+	for _, d := range mygo.Screen.Displays() {
+		b := d.Bounds
+		desktop = desktop.Union(core.LogicalRect{X: float64(b.X), Y: float64(b.Y), W: float64(b.Width), H: float64(b.Height)})
+	}
+	return desktop
+}
+
+// Keep a desktop-sized backing surface for very large pins. Slide it over
+// the full image so it always covers the visible pixels, even on monitors
+// with negative origins. Zoom never changes to fit the surface.
+func pinViewport(st *PinItemState) core.LogicalRect {
+	b, d := effectivePinBounds(st), st.desktop
+	if d.Empty() || st.Spec.Collapsed || st.Spec.ContentType != core.PinImage {
+		return b
+	}
+	if b.W > d.W {
+		b.X = clampFloat(d.X, b.X, b.Right()-d.W)
+		b.W = d.W
+	}
+	if b.H > d.H {
+		b.Y = clampFloat(d.Y, b.Y, b.Bottom()-d.H)
+		b.H = d.H
+	}
+	return b
+}
+
+func pinContentPoint(st *PinItemState, local core.LogicalPoint) core.LogicalPoint {
+	v := pinViewport(st)
+	local.X += v.X - st.Spec.ScreenRect.X
+	local.Y += v.Y - st.Spec.ScreenRect.Y
+	return local
 }
 
 func effectivePinBounds(st *PinItemState) core.LogicalRect {
@@ -660,12 +718,20 @@ func effectivePinBounds(st *PinItemState) core.LogicalRect {
 	if st.Spec.RotationDeg%180 != 0 {
 		w, h = h, w
 	}
-	return core.LogicalRect{
-		X: st.Spec.ScreenRect.X,
-		Y: st.Spec.ScreenRect.Y,
-		W: maxFloat(24, w),
-		H: maxFloat(24, h),
+	if st.Spec.ContentType != core.PinImage {
+		w, h = maxFloat(24, w), maxFloat(24, h)
 	}
+	return core.LogicalRect{X: st.Spec.ScreenRect.X, Y: st.Spec.ScreenRect.Y, W: w, H: h}
+}
+
+func rotatePin(st *PinItemState, degrees int) {
+	v := pinViewport(st)
+	st.Spec.RotationDeg = (st.Spec.RotationDeg + degrees) % 360
+	b := effectivePinBounds(st)
+	st.Spec.ScreenRect.X = v.X + (v.W-b.W)/2
+	st.Spec.ScreenRect.Y = v.Y + (v.H-b.H)/2
+	syncPinWindowBounds(st)
+	st.Touch()
 }
 
 func drawPinContent(p *ui.Painter, st *PinItemState, r ui.Rect) {
@@ -689,6 +755,8 @@ func drawPinContent(p *ui.Painter, st *PinItemState, r ui.Rect) {
 	switch st.Spec.ContentType {
 	case core.PinImage:
 		if st.Bitmap != nil {
+			b, v := effectivePinBounds(st), pinViewport(st)
+			r = ui.Rect{X: r.X + float32(b.X-v.X), Y: r.Y + float32(b.Y-v.Y), W: float32(b.W), H: float32(b.H)}
 			drawTransformedPinBitmap(p, st, r)
 		} else {
 			p.Fill(r, ThemeTokens.SurfaceCard, 6)
@@ -728,8 +796,8 @@ func drawPinContent(p *ui.Painter, st *PinItemState, r ui.Rect) {
 	if st.OCRActive && len(st.OCRHighlights) > 0 {
 		for _, nb := range st.OCRHighlights {
 			hr := ui.Rect{
-				X: float32(nb.X) * r.W,
-				Y: float32(nb.Y) * r.H,
+				X: r.X + float32(nb.X)*r.W,
+				Y: r.Y + float32(nb.Y)*r.H,
 				W: float32(nb.W) * r.W,
 				H: float32(nb.H) * r.H,
 			}
@@ -909,20 +977,17 @@ func buildPinContextMenu(m *ui.Menu, st *PinItemState, actions PinActions, onClo
 		}
 	})
 	m.Item("重置缩放 (100%)").Shortcut(PrimaryMod(), ui.Key0).OnClick(func() {
-		applyCursorCenteredZoom(st, 1.0, core.LogicalPoint{})
+		v := pinViewport(st)
+		applyCursorCenteredZoom(st, 1.0, core.LogicalPoint{X: v.W / 2, Y: v.H / 2})
 		st.ShowBadge = false
 		st.Touch()
 	})
 	m.Submenu("旋转与翻转", func(sub *ui.Menu) {
 		sub.Item("顺时针旋转 90°").OnClick(func() {
-			st.Spec.RotationDeg = (st.Spec.RotationDeg + 90) % 360
-			syncPinWindowBounds(st)
-			st.Touch()
+			rotatePin(st, 90)
 		})
 		sub.Item("逆时针旋转 90°").OnClick(func() {
-			st.Spec.RotationDeg = (st.Spec.RotationDeg + 270) % 360
-			syncPinWindowBounds(st)
-			st.Touch()
+			rotatePin(st, 270)
 		})
 		sub.Separator()
 		sub.Item("水平翻转").Checked(st.Spec.FlipH).OnClick(func() {
